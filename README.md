@@ -1,10 +1,6 @@
 # UIT-Go — Cloud-Native Microservices Platform
 
 # Nền tảng ứng dụng gọi xe cloud-native theo kiến trúc microservices
-
-[![CI](https://github.com/your-org/uit-go/actions/workflows/ci.yml/badge.svg)](https://github.com/your-org/uit-go/actions)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
 ---
 
 ## Tổng quan Kiến trúc
