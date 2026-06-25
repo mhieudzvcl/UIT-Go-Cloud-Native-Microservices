@@ -1,0 +1,121 @@
+name: Deploy — User Service
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/user-service/**'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: 'dev'
+        type: choice
+        options: [dev, prod]
+
+env:
+  SERVICE_NAME: user-service
+  ECR_REPOSITORY: uitgo/user-service
+  ECS_SERVICE: uitgo-user-service
+  CONTAINER_PORT: 8001
+  AWS_REGION: ap-southeast-1
+
+jobs:
+  deploy:
+    name: Build & Deploy User Service
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'dev' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Extract metadata for Docker
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}
+          tags: |
+            type=sha,prefix=,format=short
+            type=ref,event=branch
+            latest
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./services/${{ env.SERVICE_NAME }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            BUILD_DATE=${{ github.event.repository.updated_at }}
+            VCS_REF=${{ github.sha }}
+
+      - name: Get ECS cluster name
+        id: cluster
+        run: |
+          CLUSTER=$(aws ecs list-clusters --query 'clusterArns[0]' --output text | cut -d'/' -f2)
+          echo "name=$CLUSTER" >> $GITHUB_OUTPUT
+
+      - name: Update ECS service
+        run: |
+          IMAGE_URI="${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}"
+          
+          # Get current task definition
+          TASK_DEF=$(aws ecs describe-services \
+            --cluster ${{ steps.cluster.outputs.name }} \
+            --services ${{ env.ECS_SERVICE }} \
+            --query 'services[0].taskDefinition' \
+            --output text)
+          
+          # Create new task definition with updated image
+          NEW_TASK_DEF=$(aws ecs describe-task-definition \
+            --task-definition $TASK_DEF \
+            --query 'taskDefinition' | \
+            jq --arg IMAGE "$IMAGE_URI" --arg NAME "${{ env.SERVICE_NAME }}" \
+            '.containerDefinitions[0].image = $IMAGE | 
+             del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .placementConstraints, .compatibilities, .registeredAt, .registeredBy)')
+          
+          # Register new task definition
+          NEW_TASK_DEF_ARN=$(echo $NEW_TASK_DEF | \
+            aws ecs register-task-definition \
+            --cli-input-json /dev/stdin \
+            --query 'taskDefinition.taskDefinitionArn' \
+            --output text)
+          
+          # Update service with rolling deployment
+          aws ecs update-service \
+            --cluster ${{ steps.cluster.outputs.name }} \
+            --service ${{ env.ECS_SERVICE }} \
+            --task-definition $NEW_TASK_DEF_ARN \
+            --force-new-deployment
+
+      - name: Wait for deployment to stabilize
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ steps.cluster.outputs.name }} \
+            --services ${{ env.ECS_SERVICE }}
+          echo "${{ env.SERVICE_NAME }} deployed successfully!"
+
+      - name: Notify on failure
+        if: failure()
+        run: |
+          echo "Deployment of ${{ env.SERVICE_NAME }} FAILED at commit ${{ github.sha }}"
+          # Add Slack/Teams notification here

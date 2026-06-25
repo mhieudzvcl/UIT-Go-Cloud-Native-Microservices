@@ -1,0 +1,63 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  fullName     String   @map("full_name")
+  phone        String?
+  role         Role     @default(PASSENGER)
+  avatarUrl    String?  @map("avatar_url")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  driver       Driver?
+
+  @@map("users")
+}
+
+model Driver {
+  id              String        @id @default(uuid())
+  userId          String        @unique @map("user_id")
+  licenseNumber   String        @unique @map("license_number")
+  vehiclePlate    String        @unique @map("vehicle_plate")
+  vehicleType     VehicleType   @map("vehicle_type")
+  vehicleModel    String        @map("vehicle_model")
+  vehicleColor    String        @map("vehicle_color")
+  status          DriverStatus  @default(PENDING_APPROVAL)
+  rating          Float         @default(5.0)
+  totalTrips      Int           @default(0) @map("total_trips")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  user            User          @relation(fields: [userId], references: [id])
+
+  @@map("drivers")
+}
+
+enum Role {
+  PASSENGER
+  DRIVER
+  ADMIN
+}
+
+enum DriverStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum VehicleType {
+  MOTORBIKE
+  CAR_4_SEAT
+  CAR_7_SEAT
+}

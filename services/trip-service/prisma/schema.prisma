@@ -1,0 +1,70 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Trip {
+  id                    String      @id @default(uuid())
+  passengerId           String      @map("passenger_id")
+  driverId              String?     @map("driver_id")
+  status                TripStatus  @default(SEARCHING)
+  
+  // Locations
+  pickupLat             Float       @map("pickup_lat")
+  pickupLng             Float       @map("pickup_lng")
+  pickupAddress         String?     @map("pickup_address")
+  dropoffLat            Float       @map("dropoff_lat")
+  dropoffLng            Float       @map("dropoff_lng")
+  dropoffAddress        String?     @map("dropoff_address")
+  
+  // Pricing
+  distanceKm            Float?      @map("distance_km")
+  estimatedFare         Float       @map("estimated_fare")
+  finalFare             Float?      @map("final_fare")
+  
+  // Timing
+  estimatedDurationMin  Int?        @map("estimated_duration_min")
+  acceptedAt            DateTime?   @map("accepted_at")
+  pickedUpAt            DateTime?   @map("picked_up_at")
+  completedAt           DateTime?   @map("completed_at")
+  cancelledAt           DateTime?   @map("cancelled_at")
+  cancelReason          String?     @map("cancel_reason")
+  
+  createdAt             DateTime    @default(now()) @map("created_at")
+  updatedAt             DateTime    @updatedAt @map("updated_at")
+
+  rating                Rating?
+
+  @@index([passengerId])
+  @@index([driverId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("trips")
+}
+
+model Rating {
+  id         String   @id @default(uuid())
+  tripId     String   @unique @map("trip_id")
+  passengerId String  @map("passenger_id")
+  driverId   String   @map("driver_id")
+  score      Int      // 1-5
+  comment    String?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  trip       Trip     @relation(fields: [tripId], references: [id])
+
+  @@map("ratings")
+}
+
+enum TripStatus {
+  SEARCHING       // Finding a driver
+  ACCEPTED        // Driver accepted, heading to pickup
+  DRIVER_ARRIVED  // Driver at pickup location
+  IN_PROGRESS     // Trip underway
+  COMPLETED       // Trip finished
+  CANCELLED       // Cancelled by passenger or system timeout
+}

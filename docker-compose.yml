@@ -1,0 +1,248 @@
+services:
+  postgres-user:
+    image: postgres:15-alpine
+    container_name: uitgo-postgres-user
+    environment:
+      POSTGRES_DB: uitgo_users
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_user_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ 'CMD-SHELL', 'pg_isready -U postgres -d uitgo_users' ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - uitgo-network
+
+  postgres-trip:
+    image: postgres:15-alpine
+    container_name: uitgo-postgres-trip
+    environment:
+      POSTGRES_DB: uitgo_trips
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '5433:5432'
+    volumes:
+      - postgres_trip_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ 'CMD-SHELL', 'pg_isready -U postgres -d uitgo_trips' ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - uitgo-network
+
+  postgres-payment:
+    image: postgres:15-alpine
+    container_name: uitgo-postgres-payment
+    environment:
+      POSTGRES_DB: uitgo_payments
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '5434:5432'
+    volumes:
+      - postgres_payment_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ 'CMD-SHELL', 'pg_isready -U postgres -d uitgo_payments' ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - uitgo-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: uitgo-redis
+    command: redis-server --appendonly yes
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: [ 'CMD', 'redis-cli', 'ping' ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - uitgo-network
+
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: uitgo-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - '5672:5672' # AMQP
+      - '15672:15672' # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: [ 'CMD', 'rabbitmq-diagnostics', '-q', 'ping' ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    networks:
+      - uitgo-network
+
+  user-service:
+    build:
+      context: ./services/user-service
+      dockerfile: Dockerfile
+    container_name: uitgo-user-service
+    environment:
+      NODE_ENV: development
+      PORT: 8001
+      DATABASE_URL: postgresql://postgres:postgres@postgres-user:5432/uitgo_users
+      JWT_SECRET: your-super-secret-jwt-key-change-in-production
+      JWT_EXPIRES_IN: 7d
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+    ports:
+      - '8001:8001'
+    depends_on:
+      postgres-user:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: [ 'CMD', 'curl', '-f', 'http://localhost:8001/health' ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - uitgo-network
+    restart: unless-stopped
+
+  trip-service:
+    build:
+      context: ./services/trip-service
+      dockerfile: Dockerfile
+    container_name: uitgo-trip-service
+    environment:
+      NODE_ENV: development
+      PORT: 8002
+      DATABASE_URL: postgresql://postgres:postgres@postgres-trip:5432/uitgo_trips
+      JWT_SECRET: your-super-secret-jwt-key-change-in-production
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      USER_SERVICE_URL: http://user-service:8001
+      DRIVER_SERVICE_URL: http://driver-service:8003
+      BASE_FARE: '10000'
+      PER_KM_RATE: '5000'
+      MINIMUM_FARE: '15000'
+    ports:
+      - '8002:8002'
+    depends_on:
+      postgres-trip:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+    healthcheck:
+      test: [ 'CMD', 'curl', '-f', 'http://localhost:8002/health' ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - uitgo-network
+    restart: unless-stopped
+
+  driver-service:
+    build:
+      context: ./services/driver-service
+      dockerfile: Dockerfile
+    container_name: uitgo-driver-service
+    environment:
+      PORT: 8003
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: ''
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      JWT_SECRET: your-super-secret-jwt-key-change-in-production
+      SEARCH_RADIUS_KM: '5'
+      DRIVER_OFFER_TIMEOUT_SEC: '15'
+    ports:
+      - '8003:8003'
+    depends_on:
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: [ 'CMD', 'curl', '-f', 'http://localhost:8003/health' ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - uitgo-network
+    restart: unless-stopped
+
+  notification-service:
+    build:
+      context: ./services/notification-service
+      dockerfile: Dockerfile
+    container_name: uitgo-notification-service
+    environment:
+      NODE_ENV: development
+      PORT: 8004
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      JWT_SECRET: your-super-secret-jwt-key-change-in-production
+    ports:
+      - '8004:8004'
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: [ 'CMD', 'curl', '-f', 'http://localhost:8004/health' ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - uitgo-network
+    restart: unless-stopped
+
+  payment-service:
+    build:
+      context: ./services/payment-service
+      dockerfile: Dockerfile
+    container_name: uitgo-payment-service
+    environment:
+      NODE_ENV: development
+      PORT: 8005
+      DATABASE_URL: postgresql://postgres:postgres@postgres-payment:5432/uitgo_payments
+      JWT_SECRET: your-super-secret-jwt-key-change-in-production
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      BASE_FARE: '10000'
+      PER_KM_RATE: '5000'
+      MINIMUM_FARE: '15000'
+    ports:
+      - '8005:8005'
+    depends_on:
+      postgres-payment:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: [ 'CMD', 'curl', '-f', 'http://localhost:8005/health' ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - uitgo-network
+    restart: unless-stopped
+
+volumes:
+  postgres_user_data:
+  postgres_trip_data:
+  postgres_payment_data:
+  redis_data:
+  rabbitmq_data:
+
+networks:
+  uitgo-network:
+    driver: bridge

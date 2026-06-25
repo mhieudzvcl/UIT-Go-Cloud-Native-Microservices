@@ -1,0 +1,43 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Payment {
+  id            String        @id @default(uuid())
+  tripId        String        @unique @map("trip_id")
+  passengerId   String        @map("passenger_id")
+  driverId      String        @map("driver_id")
+  amount        Float
+  driverShare   Float         @map("driver_share")   // 80% of amount
+  platformFee   Float         @map("platform_fee")   // 20% of amount
+  status        PaymentStatus @default(PENDING)
+  method        PaymentMethod @default(CASH)
+  failureReason String?       @map("failure_reason")
+  processedAt   DateTime?     @map("processed_at")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  @@index([passengerId])
+  @@index([driverId])
+  @@index([status])
+  @@map("payments")
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  CREDIT_CARD
+  E_WALLET
+}
