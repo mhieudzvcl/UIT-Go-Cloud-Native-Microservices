@@ -32,7 +32,7 @@ Internet
 
 ---
 
-## Quick Start — Local Development
+## Quick Start - Local Development
 
 ### Prerequisites
 - Docker Desktop
@@ -166,55 +166,55 @@ UIT-Go-Cloud-Native-Microservices/
 ### Event Flow
 ```
 Hành khách tạo trip
-    → TripService.POST /trips
-    → Publish: trip.created
-    → DriverService consumes → tìm tài xế gần
-    → Send offer to driver (Redis, 15s TTL)
-    → NotificationService: push offer to driver app
+    -> TripService.POST /trips
+    -> Publish: trip.created
+    -> DriverService consumes -> tìm tài xế gần
+    -> Send offer to driver (Redis, 15s TTL)
+    -> NotificationService: push offer to driver app
     
 Driver accept
-    → DriverService.POST /drivers/:id/trips/:tripId/accept
-    → Publish: trip.accepted
-    → TripService: update status → ACCEPTED
-    → NotificationService: push to passenger
+    -> DriverService.POST /drivers/:id/trips/:tripId/accept
+    -> Publish: trip.accepted
+    -> TripService: update status -> ACCEPTED
+    -> NotificationService: push to passenger
 
 Trip complete
-    → TripService.POST /trips/:id/complete
-    → Publish: trip.completed
-    → PaymentService: process payment
-    → Publish: payment.success
-    → NotificationService: send receipt
+    -> TripService.POST /trips/:id/complete
+    -> Publish: trip.completed
+    -> PaymentService: process payment
+    -> Publish: payment.success
+    -> NotificationService: send receipt
 ```
 
 ---
 
 ## Giai đoạn 2: Modules Chuyên sâu
 
-### Module A — Scalability & Performance
+### Module A - Scalability & Performance
 - **Tool**: k6 load testing
 - **Results**: `load-testing/results/`
 - **Run**: `k6 run load-testing/k6/full-flow.js`
 - **Auto Scaling**: ECS scales at CPU >70%, Memory >80%
 
-### Module B — Reliability & High Availability
+### Module B - Reliability & High Availability
 - Multi-AZ ECS deployment
 - Application Load Balancer
 - RDS Multi-AZ with automatic failover (RTO ≈ 60-120s)
 - Deployment circuit breaker (auto-rollback)
 
-### Module C — Security (DevSecOps)
+### Module C - Security (DevSecOps)
 - VPC Zero Trust: public/private/database subnets
 - IAM Least Privilege: per-service task roles
 - Encryption: KMS at rest, TLS in transit
 - See: `security/threat-model/STRIDE.md`
 
-### Module D — Observability
+### Module D - Observability
 - SLOs/SLIs defined in `monitoring/slos.md`
 - CloudWatch centralized logging
 - AWS X-Ray distributed tracing
 - Runbooks: `monitoring/runbooks/`
 
-### Module E — Automation & FinOps
+### Module E - Automation & FinOps
 - CI/CD: GitHub Actions (`.github/workflows/`)
 - IaC: Terraform modules (`infrastructure/terraform/`)
 - Cost tracking: resource tagging + AWS Budgets
@@ -222,7 +222,7 @@ Trip complete
 
 ---
 
-## RabbitMQ → Kafka Migration Guide
+## RabbitMQ -> Kafka Migration Guide
 
 Khi cần migrate sang Kafka:
 
