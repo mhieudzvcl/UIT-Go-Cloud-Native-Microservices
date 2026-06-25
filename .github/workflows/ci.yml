@@ -1,4 +1,4 @@
-name: CI — Build & Test All Services
+name: CI - Build & Test All Services
 
 on:
   push:
