@@ -1,0 +1,84 @@
+{
+  "widgets": [
+    {
+      "type": "metric",
+      "x": 0,
+      "y": 0,
+      "width": 12,
+      "height": 6,
+      "properties": {
+        "title": "API Latency (p50 / p95 / p99) — SLO p95 < 200ms",
+        "region": "ap-southeast-1",
+        "stat": "Average",
+        "period": 60,
+        "metrics": [
+          ["UIT-Go/TripService", "Latency", "Service", "trip-service", "Method", "POST", { "stat": "p50", "label": "Trip Create p50" }],
+          ["...", { "stat": "p95", "label": "Trip Create p95 (SLO 200ms)" }],
+          ["UIT-Go/DriverService", "Latency", "Service", "driver-service", "Method", "PUT", { "stat": "p95", "label": "Driver GPS p95 (SLO 50ms)" }]
+        ],
+        "annotations": {
+          "horizontal": [
+            { "label": "Trip SLO (200ms)", "value": 200, "color": "#d62728" },
+            { "label": "Driver GPS SLO (50ms)", "value": 50, "color": "#ff7f0e" }
+          ]
+        }
+      }
+    },
+    {
+      "type": "metric",
+      "x": 12,
+      "y": 0,
+      "width": 12,
+      "height": 6,
+      "properties": {
+        "title": "Service 5xx Error Count (Error Budget Burn)",
+        "region": "ap-southeast-1",
+        "stat": "Sum",
+        "period": 60,
+        "metrics": [
+          ["UIT-Go/UserService", "5xxError", "Service", "user-service", "Method", "POST", { "label": "UserService 5xx" }],
+          ["UIT-Go/TripService", "5xxError", "Service", "trip-service", "Method", "POST", { "label": "TripService 5xx" }],
+          ["UIT-Go/DriverService", "5xxError", "Service", "driver-service", "Method", "PUT", { "label": "DriverService 5xx" }]
+        ]
+      }
+    },
+    {
+      "type": "metric",
+      "x": 0,
+      "y": 6,
+      "width": 12,
+      "height": 6,
+      "properties": {
+        "title": "ECS Cluster CPU & Memory Utilization",
+        "region": "ap-southeast-1",
+        "stat": "Average",
+        "period": 60,
+        "metrics": [
+          ["AWS/ECS", "CPUUtilization", "ClusterName", "uitgo-dev", { "label": "CPU %" }],
+          [".", "MemoryUtilization", ".", ".", { "label": "Memory %" }]
+        ],
+        "annotations": {
+          "horizontal": [{ "label": "Auto-Scale Trigger (70%)", "value": 70, "color": "#ff7f0e" }]
+        }
+      }
+    },
+    {
+      "type": "metric",
+      "x": 12,
+      "y": 6,
+      "width": 12,
+      "height": 6,
+      "properties": {
+        "title": "RDS PostgreSQL CPU & Connections",
+        "region": "ap-southeast-1",
+        "stat": "Average",
+        "period": 60,
+        "metrics": [
+          ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "uitgo-dev-user-db"],
+          ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "uitgo-dev-trip-db"],
+          ["AWS/RDS", "CPUUtilization", "DBInstanceIdentifier", "uitgo-dev-payment-db"]
+        ]
+      }
+    }
+  ]
+}

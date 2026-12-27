@@ -1,253 +1,141 @@
-# UIT-Go — Cloud-Native Microservices Platform
+# UIT-Go — Cloud-Native Microservices Platform (SE360)
 
-# Nền tảng ứng dụng gọi xe cloud-native theo kiến trúc microservices
----
-
-## Tổng quan Kiến trúc
-
-```
-Internet
-    │ HTTPS
-    ▼
-[AWS ALB]
-    │
-    ├──► UserService        (Node.js + TypeScript + PostgreSQL)  :8001
-    ├──► TripService        (Node.js + TypeScript + PostgreSQL)  :8002
-    ├──► DriverService      (Go + Gin + Redis Geo)               :8003
-    ├──► NotificationService(Node.js + WebSocket)                :8004
-    └──► PaymentService     (Node.js + TypeScript + PostgreSQL)  :8005
-
-[RabbitMQ] — Event Bus (Kafka-ready via abstraction layer)
-    ├── trip.created        → DriverService
-    ├── trip.accepted       → NotificationService
-    ├── trip.completed      → PaymentService
-    └── payment.success     → NotificationService
-
-[AWS Infrastructure]
-    ├── ECS Fargate (container orchestration)
-    ├── RDS PostgreSQL Multi-AZ (users, trips, payments)
-    ├── ElastiCache Redis (driver geospatial)
-    └── VPC (Zero Trust network design)
-```
+Nền tảng backend + giao diện demo trực quan cho ứng dụng gọi xe **UIT-Go**, được thiết kế chuẩn **Cloud-Native Microservices**, chạy hoàn chỉnh trên **Docker Compose (Local)** và sẵn sàng triển khai thực tế toàn bộ hạ tầng trên **AWS bằng Terraform**.
 
 ---
 
-## Quick Start - Local Development
+## Điểm nổi bật của Dự án
 
-### Prerequisites
-- Docker Desktop
-- Docker Compose
-
-### 1. Clone và setup
-```bash
-git clone https://github.com/your-org/uit-go.git
-cd uit-go
-cp .env.example .env
-```
-
-### 2. Chạy toàn bộ hệ thống
-```bash
-docker-compose up --build
-```
-
-### 3. Kiểm tra các services
-
-| Service | URL | Mục đích |
-|---------|-----|----------|
-| UserService | http://localhost:8001/health | Auth & Users |
-| TripService | http://localhost:8002/health | Trip management |
-| DriverService | http://localhost:8003/health | Driver & Location |
-| NotificationService | http://localhost:8004/health | WebSocket notifications |
-| PaymentService | http://localhost:8005/health | Payments |
-| RabbitMQ UI | http://localhost:15672 | Event bus (guest/guest) |
+- **5 Microservices hoàn chỉnh + Database-per-Service:**
+  - `UserService` (Node.js/TS + PostgreSQL): Đăng ký, đăng nhập JWT, hồ sơ hành khách & tài xế, tự động cập nhật điểm đánh giá qua event `trip.rated`.
+  - `TripService` (Node.js/TS + PostgreSQL): Ước tính cước, đặt xe, máy trạng thái đầy đủ (`SEARCHING → ACCEPTED → DRIVER_ARRIVED → IN_PROGRESS → COMPLETED / CANCELLED`), `TripAuditLog` chống chối bỏ, **Circuit Breaker + Exponential Backoff Retry** khi gọi `UserService`.
+  - `DriverService` (**Go + Gin + Redis 7 Geospatial + TLS**): Cập nhật GPS tốc độ cao, tìm tài xế gần `O(N+log M)`, gửi offer TTL **15 giây** và tự động chuyển sang tài xế gần tiếp theo khi bị từ chối.
+  - `NotificationService` (Node.js/TS + **WebSocket**): Đẩy thông báo thời gian thực (Offer 15s, trạng thái chuyến, biên lai thanh toán, và **vị trí tài xế di chuyển live trên bản đồ**).
+  - `PaymentService` (Node.js/TS + PostgreSQL): Thanh toán bất đồng bộ **idempotent** (chống trừ tiền trùng), chia doanh thu 80% tài xế / 20% nền tảng, API thống kê doanh thu tài xế.
+- **Unified API Gateway & Interactive Web Demo Console (`http://localhost:8080` & Live AWS ALB):**
+  - Bản đồ Leaflet TP.HCM trực quan chia đôi màn hình **Hành khách** & **Tài xế**, hỗ trợ 1-Click Demo Setup, mô phỏng xe di chuyển GPS real-time, đồng hồ đếm ngược 15 giây nhận chuyến và bảng log sự kiện WebSocket trực tiếp.
+- **Triển khai thực tế 100% trên AWS bằng Terraform (Modules A–E):**
+  - Multi-AZ Zero Trust VPC (Public/Private/Isolated DB subnets, NACLs, Flow Logs, Free S3 Gateway Endpoint)
+  - 3× RDS PostgreSQL 15 **AWS Graviton (`db.t4g.micro`)** + ElastiCache Redis 7 **Graviton (`cache.t4g.micro`, TLS)** + **Amazon MQ for RabbitMQ (`amqps://`)**
+  - AWS ALB (Path-based routing + WebSocket stickiness) + **ECS Fargate & Fargate Spot** + AWS Cloud Map Private DNS + Auto Scaling
+  - **KMS + Secrets Manager + Least-Privilege IAM (6 Task Roles) + Cognito + Optional WAFv2**
+  - **CloudWatch SLO Dashboard + Alarms + AWS X-Ray Sidecar + AWS Budgets + AWS FIS Chaos Engineering**
 
 ---
 
-## Test Luồng Đầy Đủ (Happy Path)
+## Cấu trúc Thư mục
 
-```bash
-# 1. Đăng ký hành khách
-curl -X POST http://localhost:8001/api/v1/users \
-  -H "Content-Type: application/json" \
-  -d '{"email":"passenger@test.com","password":"Pass123!","fullName":"Nguyen Van A"}'
-
-# 2. Đăng nhập → lấy token
-TOKEN=$(curl -s -X POST http://localhost:8001/api/v1/sessions \
-  -H "Content-Type: application/json" \
-  -d '{"email":"passenger@test.com","password":"Pass123!"}' | jq -r '.data.token')
-
-# 3. Kích hoạt tài xế (online)
-curl -X PUT http://localhost:8003/api/v1/drivers/driver-001/status \
-  -H "Content-Type: application/json" \
-  -d '{"status":"ONLINE"}'
-
-# 4. Tài xế cập nhật vị trí (HCM City)
-curl -X PUT http://localhost:8003/api/v1/drivers/driver-001/location \
-  -H "Content-Type: application/json" \
-  -d '{"lat":10.7756,"lng":106.7019}'
-
-# 5. Tìm tài xế gần (test geospatial)
-curl "http://localhost:8003/api/v1/drivers/search?lat=10.776&lng=106.702"
-
-# 6. Tạo chuyến đi
-TRIP_ID=$(curl -s -X POST http://localhost:8002/api/v1/trips \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{
-    "pickupLat":10.7756,"pickupLng":106.7019,
-    "pickupAddress":"UIT, HCM",
-    "dropoffLat":10.7769,"dropoffLng":106.7009,
-    "dropoffAddress":"Quan 1, HCM"
-  }' | jq -r '.data.id')
-
-echo "Trip ID: $TRIP_ID"
-
-# 7. Lấy thông tin chuyến đi
-curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:8002/api/v1/trips/$TRIP_ID
-
-# 8. Hoàn thành chuyến (driver)
-curl -X POST http://localhost:8002/api/v1/trips/$TRIP_ID/complete \
-  -H "Authorization: Bearer $TOKEN"
-
-# 9. Đánh giá tài xế
-curl -X POST http://localhost:8002/api/v1/trips/$TRIP_ID/rate \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $TOKEN" \
-  -d '{"score":5,"comment":"Tài xế rất nhiệt tình!"}'
-```
-
----
-
-## Cấu trúc Dự án
-
-```
+```text
 UIT-Go-Cloud-Native-Microservices/
 ├── services/
-│   ├── user-service/           # Node.js + TypeScript + PostgreSQL
-│   ├── trip-service/           # Node.js + TypeScript + PostgreSQL
-│   ├── driver-service/         # Go + Gin + Redis Geo
-│   ├── notification-service/   # Node.js + WebSocket
-│   └── payment-service/        # Node.js + TypeScript + PostgreSQL
-├── shared/
-│   └── event-bus/              # RabbitMQ abstraction (Kafka-ready)
-├── infrastructure/
-│   └── terraform/
-│       ├── modules/             # Reusable Terraform modules
-│       │   ├── vpc/             # VPC, Subnets, Security Groups
-│       │   ├── rds/             # PostgreSQL (Multi-AZ, Read Replica)
-│       │   ├── elasticache/     # Redis (Geospatial)
-│       │   └── ecs/             # ECS Fargate + Auto Scaling
-│       └── environments/
-│           ├── dev/             # Dev: cost-optimized
-│           └── prod/            # Prod: HA + Multi-AZ
-├── .github/workflows/           # CI/CD pipelines
-├── load-testing/k6/             # Performance tests
-├── monitoring/                  # SLOs, runbooks, dashboards
-├── security/threat-model/       # STRIDE analysis
+│   ├── user-service/            # Node.js + TS + Prisma (PostgreSQL) + Jest tests
+│   ├── trip-service/            # Node.js + TS + Prisma (PostgreSQL) + Circuit Breaker + Jest tests
+│   ├── driver-service/          # Go + Gin + Redis Geo (TLS) + AMQPS + Go tests
+│   ├── notification-service/    # Node.js + TS + WebSocket + AMQPS
+│   └── payment-service/         # Node.js + TS + Prisma (PostgreSQL) + Jest tests
+├── gateway/                     # Nginx API Gateway (mô phỏng 1:1 AWS ALB routing)
+├── frontend/                    # Interactive Live Demo Web UI (Leaflet Map + WebSocket)
+├── shared/event-bus/            # Abstraction layer IEventBus (RabbitMQ / Kafka-ready)
+├── infrastructure/terraform/
+│   ├── bootstrap/               # S3 Remote State + DynamoDB Lock Table
+│   ├── modules/                 # vpc, security, rds, elasticache, mq, alb, ecs, observability
+│   └── environments/
+│       ├── dev/                 # Tối ưu chi phí FinOps (Graviton + Fargate Spot + 1 NAT)
+│       └── prod/                # Full Multi-AZ HA + Read Replica + WAFv2
+├── scripts/                     # aws-bootstrap.ps1, aws-deploy.ps1/.sh, aws-destroy.ps1, smoke-test.ps1
+├── .github/workflows/           # CI (Test/Build/Terraform/Trivy) + CD Matrix Deploy to ECS
+├── load-testing/k6/             # full-flow.js & driver-location.js
+├── monitoring/                  # slos.md, dashboards/uitgo-main.json, runbooks/
+├── security/threat-model/       # STRIDE.md
+├── ADR/                         # 7 Architectural Decision Records (ADR-001 -> ADR-007)
+├── ARCHITECTURE.md              # Sơ đồ kiến trúc tổng quan & 5 Modules chuyên sâu
+├── REPORT.md                    # Báo cáo chuyên sâu theo chuẩn SE360
 └── docker-compose.yml
 ```
 
 ---
 
-## Giai đoạn 1: Bộ Xương Microservices
+## 1. Chạy Hệ thống trên Máy Local (Docker Compose)
 
-### Kiến trúc Database-per-Service
-- **UserService**: PostgreSQL `uitgo_users` — users, drivers
-- **TripService**: PostgreSQL `uitgo_trips` — trips, ratings
-- **DriverService**: Redis — real-time location (Geospatial)
-- **PaymentService**: PostgreSQL `uitgo_payments` — payment records
+### Yêu cầu
+- Docker Desktop (đang chạy)
 
-### Giao tiếp giữa Services
-- **Synchronous**: REST HTTP (service calls)
-- **Asynchronous**: RabbitMQ Topic Exchange `uitgo.events`
-- **Real-time**: WebSocket (NotificationService → Client)
-
-### Event Flow
+### Khởi chạy
+```powershell
+Copy-Item .env.example .env
+docker compose up --build -d
 ```
-Hành khách tạo trip
-    -> TripService.POST /trips
-    -> Publish: trip.created
-    -> DriverService consumes -> tìm tài xế gần
-    -> Send offer to driver (Redis, 15s TTL)
-    -> NotificationService: push offer to driver app
-    
-Driver accept
-    -> DriverService.POST /drivers/:id/trips/:tripId/accept
-    -> Publish: trip.accepted
-    -> TripService: update status -> ACCEPTED
-    -> NotificationService: push to passenger
 
-Trip complete
-    -> TripService.POST /trips/:id/complete
-    -> Publish: trip.completed
-    -> PaymentService: process payment
-    -> Publish: payment.success
-    -> NotificationService: send receipt
+### Truy cập
+- **Web Demo & Bản đồ trực quan:** http://localhost:8080
+- **API Gateway thống nhất:** http://localhost:8080/api/v1/...
+- **RabbitMQ Management UI:** http://localhost:15672 (`guest` / `guest`)
+
+### Chạy kiểm thử tự động toàn bộ 10 User Stories
+```powershell
+.\scripts\smoke-test.ps1 -BaseUrl http://localhost:8080
 ```
 
 ---
 
-## Giai đoạn 2: Modules Chuyên sâu
+## 2. Triển khai Hạ tầng Thực tế lên AWS
 
-### Module A - Scalability & Performance
-- **Tool**: k6 load testing
-- **Results**: `load-testing/results/`
-- **Run**: `k6 run load-testing/k6/full-flow.js`
-- **Auto Scaling**: ECS scales at CPU >70%, Memory >80%
+### Yêu cầu trước khi tạo hạ tầng AWS
+1. Tài khoản AWS có quyền Administrator/PowerUser.
+2. Cài đặt trên máy:
+   - **AWS CLI v2** (`winget install Amazon.AWSCLI`) và chạy `aws configure` (nhập Access Key, Secret Key, Region `ap-southeast-1`).
+   - **Terraform >= 1.6** (`winget install Hashicorp.Terraform`).
+   - **Docker Desktop** (đang bật để build & push container lên ECR).
 
-### Module B - Reliability & High Availability
-- Multi-AZ ECS deployment
-- Application Load Balancer
-- RDS Multi-AZ with automatic failover (RTO ≈ 60-120s)
-- Deployment circuit breaker (auto-rollback)
+### Bước 1 (Tùy chọn — Khuyến nghị): Tạo S3 Remote State & DynamoDB Lock
+```powershell
+.\scripts\aws-bootstrap.ps1 -Environment dev -Region ap-southeast-1
+```
 
-### Module C - Security (DevSecOps)
-- VPC Zero Trust: public/private/database subnets
-- IAM Least Privilege: per-service task roles
-- Encryption: KMS at rest, TLS in transit
-- See: `security/threat-model/STRIDE.md`
+### Bước 2: Triển khai trọn gói lên AWS bằng 1 lệnh duy nhất
+```powershell
+.\scripts\aws-deploy.ps1 -Environment dev -Region ap-southeast-1 -AlertEmail "your-email@uit.edu.vn"
+```
+> Script sẽ tự động: (1) Tạo 6 ECR repositories → (2) Build & push 6 Docker images (`linux/amd64`) lên ECR → (3) Chạy `terraform apply` tạo VPC, 3 RDS PostgreSQL, ElastiCache Redis, Amazon MQ RabbitMQ, ALB, ECS Fargate Services, CloudWatch SLO Dashboard, Alarms, AWS Budgets và AWS FIS Chaos Template. Thời gian chạy lần đầu khoảng **12–15 phút** (do AWS tạo RDS + ElastiCache + Amazon MQ).
 
-### Module D - Observability
-- SLOs/SLIs defined in `monitoring/slos.md`
-- CloudWatch centralized logging
-- AWS X-Ray distributed tracing
-- Runbooks: `monitoring/runbooks/`
+### Bước 3: Kiểm thử & Trình diễn trực tiếp trên AWS
+Sau khi deploy xong, script sẽ in ra **Live App URL** (`http://uitgo-dev-alb-xxxx.ap-southeast-1.elb.amazonaws.com`):
+1. Mở URL đó trên trình duyệt → Bấm **⚡ 1-Click Demo Init** → đặt xe và xem toàn bộ luồng chạy thực tế trên AWS!
+2. Chạy smoke test tự động trực tiếp vào AWS ALB:
+   ```powershell
+   .\scripts\smoke-test.ps1 -BaseUrl http://<ALB_DNS>
+   ```
+3. Chạy kiểm tải **k6 Load Test** (Module A):
+   ```bash
+   k6 run --env BASE_URL=http://<ALB_DNS> load-testing/k6/full-flow.js
+   ```
+4. Chạy diễn tập **Chaos Engineering (AWS FIS)** (Module B):
+   ```powershell
+   # Scale lên 2 task trước khi tiêm lỗi để chứng minh zero-downtime
+   .\scripts\aws-deploy.ps1 -Environment dev -DesiredCount 2 -AlertEmail "your-email@uit.edu.vn"
+   aws fis start-experiment --experiment-template-id <FIS_TEMPLATE_ID> --region ap-southeast-1
+   ```
 
-### Module E - Automation & FinOps
-- CI/CD: GitHub Actions (`.github/workflows/`)
-- IaC: Terraform modules (`infrastructure/terraform/`)
-- Cost tracking: resource tagging + AWS Budgets
-- Budget alert: $50/month for dev environment
+### Bước 4: Xóa hạ tầng sau khi Demo xong để ngừng tính phí AWS
+```powershell
+.\scripts\aws-destroy.ps1 -Environment dev -Region ap-southeast-1
+```
 
----
-
-## RabbitMQ -> Kafka Migration Guide
-
-Khi cần migrate sang Kafka:
-
-1. Install `kafkajs`: `npm install kafkajs`
-2. Implement `shared/event-bus/KafkaEventBus.ts`
-3. Change `createEventBus('rabbitmq')` → `createEventBus('kafka')`
-4. **Zero changes needed** in any service's business logic
-
----
-
-## Tech Stack
-
-| Component | Technology | Lý do |
-|-----------|-----------|-------|
-| UserService | Node.js + TypeScript + Express | Ecosystem lớn |
-| TripService | Node.js + TypeScript + Express | Nhất quán |
-| DriverService | **Go + Gin** | High performance cho real-time |
-| NotificationService | Node.js + WebSocket | I/O-bound |
-| PaymentService | Node.js + TypeScript | Nhiều thư viện |
-| ORM | Prisma | Type-safe, migrations |
-| Message Queue | **RabbitMQ** (Kafka-ready) | Abstraction layer |
-| Cache | **Redis Geo** | O(N+log(M)) geo search |
-| Container | Docker + Docker Compose | Local dev |
-| Orchestration | AWS ECS Fargate | Managed, no K8s overhead |
-| IaC | Terraform | Infrastructure as Code |
-| CI/CD | GitHub Actions | Automation |
+### Ước tính chi phí AWS (`dev` environment)
+- Nếu chạy liên tục 24/7: ~$4.8/ngày (~$145/tháng — đã giảm 36% nhờ Graviton + Fargate Spot + 1 NAT GW + S3 Endpoint).
+- **Mẹo tiết kiệm tối đa cho đồ án:** Chỉ cần `aws-deploy.ps1` khi test/quay video/báo cáo (~2–4 tiếng = **~$0.50–$1.00**), sau đó chạy `aws-destroy.ps1`! Ngoài ra AWS Budgets đã tự động cài ngưỡng cảnh báo `$50/tháng`.
 
 ---
+
+## 3. Đối chiếu Sản phẩm Nộp bài SE360
+
+| Yêu cầu Đề tài (`SE360 - UIT-Go.pdf`) | Trạng thái | Tài liệu / Đường dẫn |
+|----------------------------------------|------------|----------------------|
+| 10 User Stories (Hành khách + Tài xế) | Hoàn thiện | `services/*`, `frontend/`, `scripts/smoke-test.ps1` |
+| Microservices + Docker Compose + DB-per-Service | Hoàn thiện | `docker-compose.yml`, Prisma SQL migrations |
+| Terraform IaC + Triển khai thực tế trên AWS | Hoàn thiện | `infrastructure/terraform/` (`dev` & `prod`) |
+| `README.md` | Hoàn thiện | [README.md](./README.md) |
+| `ARCHITECTURE.md` | Hoàn thiện | [ARCHITECTURE.md](./ARCHITECTURE.md) |
+| Thư mục `ADR/` (Architectural Decision Records) | Hoàn thiện | [ADR/](./ADR/) (7 ADRs) |
+| `REPORT.md` (Báo cáo 5 phần theo chuẩn) | Hoàn thiện | [REPORT.md](./REPORT.md) |
+| 5 Modules Chuyên sâu (A–E) | Hoàn thiện | k6, FIS/DR, STRIDE/WAF/KMS, CloudWatch/X-Ray, FinOps/CI-CD |
