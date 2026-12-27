@@ -12,7 +12,7 @@ model Trip {
   passengerId           String      @map("passenger_id")
   driverId              String?     @map("driver_id")
   status                TripStatus  @default(SEARCHING)
-  
+
   // Locations
   pickupLat             Float       @map("pickup_lat")
   pickupLng             Float       @map("pickup_lng")
@@ -20,24 +20,26 @@ model Trip {
   dropoffLat            Float       @map("dropoff_lat")
   dropoffLng            Float       @map("dropoff_lng")
   dropoffAddress        String?     @map("dropoff_address")
-  
+
   // Pricing
   distanceKm            Float?      @map("distance_km")
   estimatedFare         Float       @map("estimated_fare")
   finalFare             Float?      @map("final_fare")
-  
+
   // Timing
   estimatedDurationMin  Int?        @map("estimated_duration_min")
   acceptedAt            DateTime?   @map("accepted_at")
+  arrivedAt             DateTime?   @map("arrived_at")
   pickedUpAt            DateTime?   @map("picked_up_at")
   completedAt           DateTime?   @map("completed_at")
   cancelledAt           DateTime?   @map("cancelled_at")
   cancelReason          String?     @map("cancel_reason")
-  
+
   createdAt             DateTime    @default(now()) @map("created_at")
   updatedAt             DateTime    @updatedAt @map("updated_at")
 
   rating                Rating?
+  auditLogs             TripAuditLog[]
 
   @@index([passengerId])
   @@index([driverId])
@@ -47,24 +49,39 @@ model Trip {
 }
 
 model Rating {
-  id         String   @id @default(uuid())
-  tripId     String   @unique @map("trip_id")
-  passengerId String  @map("passenger_id")
-  driverId   String   @map("driver_id")
-  score      Int      // 1-5
-  comment    String?
-  createdAt  DateTime @default(now()) @map("created_at")
+  id          String   @id @default(uuid())
+  tripId      String   @unique @map("trip_id")
+  passengerId String   @map("passenger_id")
+  driverId    String   @map("driver_id")
+  score       Int
+  comment     String?
+  createdAt   DateTime @default(now()) @map("created_at")
 
-  trip       Trip     @relation(fields: [tripId], references: [id])
+  trip        Trip     @relation(fields: [tripId], references: [id])
 
   @@map("ratings")
 }
 
+model TripAuditLog {
+  id         String     @id @default(uuid())
+  tripId     String     @map("trip_id")
+  fromStatus TripStatus? @map("from_status")
+  toStatus   TripStatus @map("to_status")
+  actorId    String?    @map("actor_id")
+  note       String?
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  trip       Trip       @relation(fields: [tripId], references: [id])
+
+  @@index([tripId])
+  @@map("trip_audit_logs")
+}
+
 enum TripStatus {
-  SEARCHING       // Finding a driver
-  ACCEPTED        // Driver accepted, heading to pickup
-  DRIVER_ARRIVED  // Driver at pickup location
-  IN_PROGRESS     // Trip underway
-  COMPLETED       // Trip finished
-  CANCELLED       // Cancelled by passenger or system timeout
+  SEARCHING
+  ACCEPTED
+  DRIVER_ARRIVED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
 }
