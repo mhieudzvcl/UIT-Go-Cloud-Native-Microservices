@@ -1,4 +1,4 @@
-import express, { Application } from 'express';
+import express, { Application, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -11,33 +11,79 @@ import { logger } from './config/logger';
 
 const app: Application = express();
 
+// Trust ALB / Nginx reverse proxy headers (X-Forwarded-For)
+app.set('trust proxy', 1);
+
 // ─── Security Middleware ──────────────────────────────────────────────────────
 app.use(helmet());
 app.use(cors({
-  origin: process.env.ALLOWED_ORIGINS?.split(',') || '*',
+  origin: process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : '*',
   credentials: true,
 }));
 
-// ─── Rate Limiting ────────────────────────────────────────────────────────────
+// ─── Rate Limiting (configurable for load testing) ────────────────────────────
+const maxRequests = parseInt(process.env.RATE_LIMIT_MAX || '1000', 10);
+const maxAuthRequests = parseInt(process.env.AUTH_RATE_LIMIT_MAX || '200', 10);
+
 const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100,
+  windowMs: 15 * 60 * 1000,
+  max: maxRequests,
+  standardHeaders: true,
+  legacyHeaders: false,
   message: { success: false, error: 'Too many requests, please try again later' },
 });
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10, // Stricter limit for auth endpoints
+  max: maxAuthRequests,
+  standardHeaders: true,
+  legacyHeaders: false,
   message: { success: false, error: 'Too many login attempts, please try again later' },
 });
 
 app.use('/api/v1/sessions', authLimiter);
 app.use(limiter);
 
-// ─── Parsing & Logging ────────────────────────────────────────────────────────
+// ─── Parsing, Tracing & CloudWatch EMF Metrics ────────────────────────────────
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const start = Date.now();
+  const traceId = req.header('x-amzn-trace-id') || req.header('x-request-id') || '';
+  if (traceId) {
+    res.setHeader('x-trace-id', traceId);
+  }
+  res.on('finish', () => {
+    const durationMs = Date.now() - start;
+    if (process.env.ENABLE_CLOUDWATCH_EMF === 'true' && req.path !== '/health') {
+      console.log(JSON.stringify({
+        _aws: {
+          Timestamp: Date.now(),
+          CloudWatchMetrics: [{
+            Namespace: 'UIT-Go/UserService',
+            Dimensions: [['Service', 'Method']],
+            Metrics: [
+              { Name: 'Latency', Unit: 'Milliseconds' },
+              { Name: '5xxError', Unit: 'Count' },
+            ],
+          }],
+        },
+        Service: 'user-service',
+        Method: req.method,
+        Path: req.path,
+        StatusCode: res.statusCode,
+        Latency: durationMs,
+        '5xxError': res.statusCode >= 500 ? 1 : 0,
+        TraceId: traceId,
+      }));
+    }
+  });
+  next();
+});
+
 app.use(morgan('combined', {
+  skip: (req) => req.path === '/health',
   stream: { write: (message) => logger.info(message.trim()) },
 }));
 

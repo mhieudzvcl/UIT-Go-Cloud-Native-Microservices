@@ -6,7 +6,7 @@ const userService = new UserService();
 
 export const registerDriver = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const driver = await userService.registerDriver({
+    const result = await userService.registerDriver({
       userId: req.user!.userId,
       licenseNumber: req.body.licenseNumber,
       vehiclePlate: req.body.vehiclePlate,
@@ -17,8 +17,8 @@ export const registerDriver = async (req: Request, res: Response, next: NextFunc
 
     res.status(201).json({
       success: true,
-      message: 'Driver registration submitted. Pending approval.',
-      data: driver,
+      message: 'Driver registration submitted.',
+      data: result,
     });
   } catch (err) {
     next(err);
@@ -31,6 +31,19 @@ export const getDriverProfile = async (req: Request, res: Response, next: NextFu
 
     res.status(200).json({
       success: true,
+      data: driver,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const approveDriver = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const driver = await userService.approveDriver(req.params.id);
+    res.status(200).json({
+      success: true,
+      message: 'Driver approved',
       data: driver,
     });
   } catch (err) {

@@ -9,11 +9,11 @@ const router = Router();
 router.post('/users', validate(registerSchema), register);
 router.post('/sessions', validate(loginSchema), login);
 
-// Internal service-to-service (no auth needed, called from within docker network)
-router.get('/users/:id', getUserById);
-
-// Protected routes
+// Protected routes MUST be declared before /users/:id so "me" is never matched as :id
 router.get('/users/me', authenticate, getMe);
 router.put('/users/me', authenticate, validate(updateProfileSchema), updateMe);
+
+// Internal service-to-service lookup
+router.get('/users/:id', getUserById);
 
 export default router;

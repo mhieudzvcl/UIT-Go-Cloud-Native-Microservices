@@ -1,6 +1,8 @@
 import { prisma } from '../config/database';
 import { AppError } from '../middleware/error';
-import { VehicleType } from '@prisma/client';
+import { DriverStatus, VehicleType } from '@prisma/client';
+import jwt from 'jsonwebtoken';
+import { config } from '../config/env';
 
 export interface RegisterDriverInput {
   userId: string;
@@ -28,6 +30,7 @@ export class UserService {
         driver: {
           select: {
             id: true,
+            userId: true,
             licenseNumber: true,
             vehiclePlate: true,
             vehicleType: true,
@@ -66,11 +69,9 @@ export class UserService {
   }
 
   async registerDriver(input: RegisterDriverInput) {
-    // Check user exists and is a passenger
     const user = await prisma.user.findUnique({ where: { id: input.userId } });
     if (!user) throw new AppError('User not found', 404);
 
-    // Check if already registered as driver
     const existingDriver = await prisma.driver.findUnique({
       where: { userId: input.userId },
     });
@@ -78,7 +79,9 @@ export class UserService {
       throw new AppError('Driver profile already exists', 409);
     }
 
-    // Create driver profile and update user role
+    const autoApprove = process.env.AUTO_APPROVE_DRIVERS !== 'false';
+    const initialStatus: DriverStatus = autoApprove ? 'APPROVED' : 'PENDING_APPROVAL';
+
     const [driver] = await prisma.$transaction([
       prisma.driver.create({
         data: {
@@ -88,7 +91,7 @@ export class UserService {
           vehicleType: input.vehicleType,
           vehicleModel: input.vehicleModel,
           vehicleColor: input.vehicleColor,
-          status: 'PENDING_APPROVAL',
+          status: initialStatus,
         },
       }),
       prisma.user.update({
@@ -97,15 +100,35 @@ export class UserService {
       }),
     ]);
 
-    return driver;
+    // Issue refreshed JWT containing DRIVER role
+    const token = jwt.sign(
+      { userId: user.id, email: user.email, role: 'DRIVER' },
+      config.jwt.secret,
+      { expiresIn: config.jwt.expiresIn } as jwt.SignOptions
+    );
+
+    return { driver, token };
   }
 
-  async getDriverProfile(driverId: string) {
-    const driver = await prisma.driver.findUnique({
-      where: { id: driverId },
+  async approveDriver(driverOrUserId: string) {
+    const driver = await prisma.driver.findFirst({
+      where: { OR: [{ id: driverOrUserId }, { userId: driverOrUserId }] },
+    });
+    if (!driver) throw new AppError('Driver not found', 404);
+
+    return prisma.driver.update({
+      where: { id: driver.id },
+      data: { status: 'APPROVED' },
+    });
+  }
+
+  async getDriverProfile(driverOrUserId: string) {
+    const driver = await prisma.driver.findFirst({
+      where: { OR: [{ id: driverOrUserId }, { userId: driverOrUserId }] },
       include: {
         user: {
           select: {
+            id: true,
             fullName: true,
             phone: true,
             email: true,
@@ -122,6 +145,24 @@ export class UserService {
     return driver;
   }
 
+  async updateDriverRating(driverOrUserId: string, newScore: number) {
+    const driver = await prisma.driver.findFirst({
+      where: { OR: [{ id: driverOrUserId }, { userId: driverOrUserId }] },
+    });
+    if (!driver) return null;
+
+    const totalTrips = driver.totalTrips + 1;
+    const avgRating = Number((((driver.rating * driver.totalTrips) + newScore) / totalTrips).toFixed(2));
+
+    return prisma.driver.update({
+      where: { id: driver.id },
+      data: {
+        rating: avgRating,
+        totalTrips,
+      },
+    });
+  }
+
   async getUserById(userId: string) {
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -132,6 +173,17 @@ export class UserService {
         phone: true,
         role: true,
         isActive: true,
+        driver: {
+          select: {
+            id: true,
+            vehiclePlate: true,
+            vehicleType: true,
+            vehicleModel: true,
+            vehicleColor: true,
+            rating: true,
+            status: true,
+          },
+        },
       },
     });
 
