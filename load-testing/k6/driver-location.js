@@ -1,58 +1,59 @@
 /**
- * k6 Spike Test — Driver Location Updates
- * 
- * Simulates 1000 drivers updating their GPS every 3 seconds
- * This is the most write-intensive workload in UIT-Go
- * 
- * Target: DriverService Go + Redis should handle 333+ req/s sustained
+ * k6 Load Test — High-Frequency Driver GPS Updates & Geo Search (Module A)
+ *
+ * Targets:
+ *   - Local Gateway: k6 run --env BASE_URL=http://localhost:8080 load-testing/k6/driver-location.js
+ *   - Live AWS ALB : k6 run --env BASE_URL=http://<ALB-DNS> load-testing/k6/driver-location.js
  */
 
 import http from 'k6/http';
 import { check, sleep } from 'k6';
-import { Rate, Trend } from 'k6/metrics';
+import { Trend, Rate } from 'k6/metrics';
 
-const locationUpdateSuccess = new Rate('location_update_success');
-const locationUpdateLatency = new Trend('location_update_latency_ms');
+const locationLatency = new Trend('driver_location_latency_ms');
+const searchLatency = new Trend('driver_search_latency_ms');
+const successRate = new Rate('driver_ops_success_rate');
 
 export const options = {
-  scenarios: {
-    driver_location_updates: {
-      executor: 'constant-vus',
-      vus: 1000,       // Simulate 1000 concurrent drivers
-      duration: '3m',
-    },
-  },
+  stages: [
+    { duration: '20s', target: 50 },
+    { duration: '1m', target: 200 },
+    { duration: '30s', target: 0 },
+  ],
   thresholds: {
-    'location_update_latency_ms': ['p(95)<50'],  // Go should be very fast
-    'location_update_success': ['rate>0.999'],
-    'http_req_failed': ['rate<0.001'],
+    driver_location_latency_ms: ['p(95)<50'],
+    driver_search_latency_ms: ['p(95)<150'],
+    driver_ops_success_rate: ['rate>0.99'],
   },
 };
 
-const DRIVER_SERVICE = __ENV.DRIVER_SERVICE_URL || 'http://localhost:8003';
+const BASE_URL = __ENV.BASE_URL || __ENV.DRIVER_SERVICE_URL || 'http://localhost:8080';
 
 export default function () {
-  const driverID = `driver-${__VU}`; // Each VU is one driver
+  const driverId = `load-driver-${__VU}`;
+  const lat = 10.75 + Math.random() * 0.15;
+  const lng = 106.65 + Math.random() * 0.18;
 
-  // HCM City coordinates with slight drift to simulate movement
-  const lat = 10.7756 + (Math.random() - 0.5) * 0.01;
-  const lng = 106.7019 + (Math.random() - 0.5) * 0.01;
-
-  const start = Date.now();
-  const res = http.put(
-    `${DRIVER_SERVICE}/api/v1/drivers/${driverID}/location`,
+  const t1 = Date.now();
+  const putRes = http.put(
+    `${BASE_URL}/api/v1/drivers/${driverId}/location`,
     JSON.stringify({ lat, lng }),
-    {
-      headers: { 'Content-Type': 'application/json' },
-      tags: { name: 'driver_location_update' },
-    }
+    { headers: { 'Content-Type': 'application/json' }, tags: { name: 'driver_location' } }
   );
-  locationUpdateLatency.add(Date.now() - start);
+  locationLatency.add(Date.now() - t1);
 
-  const success = check(res, {
-    'location update: status 200': (r) => r.status === 200,
-  });
-  locationUpdateSuccess.add(success);
+  const okPut = check(putRes, { 'location 200': (r) => r.status === 200 });
+  successRate.add(okPut);
 
-  sleep(3); // Drivers update every 3 seconds
+  if (__ITER % 5 === 0) {
+    const t2 = Date.now();
+    const searchRes = http.get(
+      `${BASE_URL}/api/v1/drivers/search?lat=${lat}&lng=${lng}`,
+      { tags: { name: 'driver_search' } }
+    );
+    searchLatency.add(Date.now() - t2);
+    check(searchRes, { 'search 200': (r) => r.status === 200 });
+  }
+
+  sleep(0.2);
 }

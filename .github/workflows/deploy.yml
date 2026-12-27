@@ -1,0 +1,77 @@
+name: CD - Deploy All Services to AWS ECS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/**'
+      - 'frontend/**'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target AWS Environment'
+        required: true
+        default: 'dev'
+        type: choice
+        options: [dev, prod]
+
+env:
+  AWS_REGION: ap-southeast-1
+
+jobs:
+  deploy:
+    name: Deploy ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: user-service
+            context: ./services/user-service
+          - service: trip-service
+            context: ./services/trip-service
+          - service: driver-service
+            context: ./services/driver-service
+          - service: notification-service
+            context: ./services/notification-service
+          - service: payment-service
+            context: ./services/payment-service
+          - service: frontend
+            context: ./frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.login-ecr.outputs.registry }}/uitgo-${{ github.event.inputs.environment || 'dev' }}/${{ matrix.service }}:${{ github.sha }}
+            ${{ steps.login-ecr.outputs.registry }}/uitgo-${{ github.event.inputs.environment || 'dev' }}/${{ matrix.service }}:latest
+
+      - name: Trigger Zero-Downtime Rolling Deployment on ECS
+        run: |
+          ENV="${{ github.event.inputs.environment || 'dev' }}"
+          CLUSTER="uitgo-${ENV}"
+          ECS_SERVICE="uitgo-${ENV}-${{ matrix.service }}"
+          aws ecs update-service \
+            --cluster "$CLUSTER" \
+            --service "$ECS_SERVICE" \
+            --force-new-deployment
+          aws ecs wait services-stable \
+            --cluster "$CLUSTER" \
+            --services "$ECS_SERVICE"
