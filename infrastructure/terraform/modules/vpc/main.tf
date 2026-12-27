@@ -1,12 +1,9 @@
 /**
  * VPC Module — UIT-Go Cloud-Native Platform
- * 
- * Architecture (Module C - Zero Trust Security):
- *   - Public subnets: Load Balancers, NAT Gateways
- *   - Private subnets: ECS Services (no direct internet access)
- *   - Database subnets: RDS, ElastiCache (no outbound internet)
- * 
- * Multi-AZ for High Availability (Module B)
+ *
+ * Module B (HA): 2 Availability Zones across Public, Private, and Database tiers.
+ * Module C (Zero Trust): Strict Security Groups + Database Network ACL + VPC Flow Logs.
+ * Module E (FinOps): Configurable single NAT Gateway for dev + Free S3 Gateway Endpoint.
  */
 
 terraform {
@@ -23,13 +20,13 @@ data "aws_availability_zones" "available" {
 }
 
 locals {
-  azs = slice(data.aws_availability_zones.available.names, 0, 2) # 2 AZs for cost balance
+  azs       = slice(data.aws_availability_zones.available.names, 0, 2)
+  nat_count = var.single_nat_gateway ? 1 : length(local.azs)
 
   tags = {
     Project     = var.project
     Environment = var.environment
     ManagedBy   = "terraform"
-    Team        = "platform"
   }
 }
 
@@ -38,25 +35,19 @@ resource "aws_vpc" "main" {
   enable_dns_hostnames = true
   enable_dns_support   = true
 
-  tags = merge(local.tags, {
-    Name = "${var.project}-${var.environment}-vpc"
-  })
+  tags = merge(local.tags, { Name = "${var.project}-${var.environment}-vpc" })
 }
 
 resource "aws_internet_gateway" "main" {
   vpc_id = aws_vpc.main.id
-
-  tags = merge(local.tags, {
-    Name = "${var.project}-${var.environment}-igw"
-  })
+  tags   = merge(local.tags, { Name = "${var.project}-${var.environment}-igw" })
 }
 
 resource "aws_subnet" "public" {
-  count             = length(local.azs)
-  vpc_id            = aws_vpc.main.id
-  cidr_block        = cidrsubnet(var.vpc_cidr, 8, count.index)
-  availability_zone = local.azs[count.index]
-
+  count                   = length(local.azs)
+  vpc_id                  = aws_vpc.main.id
+  cidr_block              = cidrsubnet(var.vpc_cidr, 8, count.index)
+  availability_zone       = local.azs[count.index]
   map_public_ip_on_launch = true
 
   tags = merge(local.tags, {
@@ -90,27 +81,21 @@ resource "aws_subnet" "database" {
 }
 
 resource "aws_eip" "nat" {
-  count  = length(local.azs)
+  count  = local.nat_count
   domain = "vpc"
-
-  tags = merge(local.tags, {
-    Name = "${var.project}-${var.environment}-nat-eip-${count.index + 1}"
-  })
+  tags   = merge(local.tags, { Name = "${var.project}-${var.environment}-nat-eip-${count.index + 1}" })
 }
 
 resource "aws_nat_gateway" "main" {
-  count         = length(local.azs)
+  count         = local.nat_count
   allocation_id = aws_eip.nat[count.index].id
   subnet_id     = aws_subnet.public[count.index].id
+  depends_on    = [aws_internet_gateway.main]
 
-  tags = merge(local.tags, {
-    Name = "${var.project}-${var.environment}-nat-${local.azs[count.index]}"
-  })
-
-  depends_on = [aws_internet_gateway.main]
+  tags = merge(local.tags, { Name = "${var.project}-${var.environment}-nat-${count.index + 1}" })
 }
 
-# Public: route to IGW
+# Public Route Table
 resource "aws_route_table" "public" {
   vpc_id = aws_vpc.main.id
 
@@ -128,19 +113,17 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
-# Private: route to NAT Gateway
+# Private Route Tables
 resource "aws_route_table" "private" {
   count  = length(local.azs)
   vpc_id = aws_vpc.main.id
 
   route {
     cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.main[count.index].id
+    nat_gateway_id = aws_nat_gateway.main[var.single_nat_gateway ? 0 : count.index].id
   }
 
-  tags = merge(local.tags, {
-    Name = "${var.project}-${var.environment}-private-rt-${count.index + 1}"
-  })
+  tags = merge(local.tags, { Name = "${var.project}-${var.environment}-private-rt-${count.index + 1}" })
 }
 
 resource "aws_route_table_association" "private" {
@@ -149,11 +132,80 @@ resource "aws_route_table_association" "private" {
   route_table_id = aws_route_table.private[count.index].id
 }
 
-# ALB: accepts HTTPS from internet
+# Isolated Database Route Table (no internet route at all)
+resource "aws_route_table" "database" {
+  vpc_id = aws_vpc.main.id
+  tags   = merge(local.tags, { Name = "${var.project}-${var.environment}-database-rt" })
+}
+
+resource "aws_route_table_association" "database" {
+  count          = length(local.azs)
+  subnet_id      = aws_subnet.database[count.index].id
+  route_table_id = aws_route_table.database.id
+}
+
+# Free S3 Gateway Endpoint — avoids NAT data transfer charges for ECR image layer pulls (Module E FinOps)
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.main.id
+  service_name      = "com.amazonaws.${var.aws_region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = aws_route_table.private[*].id
+
+  tags = merge(local.tags, { Name = "${var.project}-${var.environment}-s3-endpoint" })
+}
+
+# Zero Trust Network ACL on Database Subnets (Module C)
+resource "aws_network_acl" "database" {
+  vpc_id     = aws_vpc.main.id
+  subnet_ids = aws_subnet.database[*].id
+
+  # Allow PostgreSQL from private subnets only
+  ingress {
+    protocol   = "tcp"
+    rule_no    = 100
+    action     = "allow"
+    cidr_block = var.vpc_cidr
+    from_port  = 5432
+    to_port    = 5432
+  }
+
+  # Allow Redis from private subnets only
+  ingress {
+    protocol   = "tcp"
+    rule_no    = 110
+    action     = "allow"
+    cidr_block = var.vpc_cidr
+    from_port  = 6379
+    to_port    = 6379
+  }
+
+  # Allow return ephemeral traffic within VPC
+  egress {
+    protocol   = "tcp"
+    rule_no    = 100
+    action     = "allow"
+    cidr_block = var.vpc_cidr
+    from_port  = 1024
+    to_port    = 65535
+  }
+
+  tags = merge(local.tags, { Name = "${var.project}-${var.environment}-db-nacl" })
+}
+
+# ─── Security Groups (Zero Trust Least-Privilege) ─────────────────────────────
+
 resource "aws_security_group" "alb" {
   name        = "${var.project}-${var.environment}-alb-sg"
-  description = "Allow HTTPS inbound from internet"
+  description = "Allow HTTP/HTTPS inbound from internet"
   vpc_id      = aws_vpc.main.id
+
+  ingress {
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+    description = "HTTP from internet"
+  }
 
   ingress {
     from_port   = 443
@@ -161,14 +213,6 @@ resource "aws_security_group" "alb" {
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
     description = "HTTPS from internet"
-  }
-
-  ingress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-    description = "HTTP (redirect to HTTPS)"
   }
 
   egress {
@@ -181,27 +225,33 @@ resource "aws_security_group" "alb" {
   tags = merge(local.tags, { Name = "${var.project}-${var.environment}-alb-sg" })
 }
 
-# ECS Services: accepts traffic only from ALB
 resource "aws_security_group" "ecs" {
   name        = "${var.project}-${var.environment}-ecs-sg"
-  description = "Allow traffic only from ALB"
+  description = "Allow traffic only from ALB and inter-service within ECS SG"
   vpc_id      = aws_vpc.main.id
 
   ingress {
-    from_port       = 0
-    to_port         = 65535
+    from_port       = 80
+    to_port         = 80
     protocol        = "tcp"
     security_groups = [aws_security_group.alb.id]
-    description     = "Traffic from ALB only"
+    description     = "Frontend HTTP from ALB"
   }
 
-  # Allow inter-service communication within the same SG
   ingress {
-    from_port = 0
-    to_port   = 65535
-    protocol  = "tcp"
-    self      = true
-    description = "Inter-service communication"
+    from_port       = 8001
+    to_port         = 8005
+    protocol        = "tcp"
+    security_groups = [aws_security_group.alb.id]
+    description     = "Microservices ports from ALB"
+  }
+
+  ingress {
+    from_port   = 8001
+    to_port     = 8005
+    protocol    = "tcp"
+    self        = true
+    description = "Inter-service communication via Cloud Map"
   }
 
   egress {
@@ -214,10 +264,9 @@ resource "aws_security_group" "ecs" {
   tags = merge(local.tags, { Name = "${var.project}-${var.environment}-ecs-sg" })
 }
 
-# RDS: accepts traffic only from ECS
 resource "aws_security_group" "rds" {
   name        = "${var.project}-${var.environment}-rds-sg"
-  description = "Allow PostgreSQL only from ECS tasks"
+  description = "Allow PostgreSQL 5432 only from ECS tasks"
   vpc_id      = aws_vpc.main.id
 
   ingress {
@@ -231,10 +280,9 @@ resource "aws_security_group" "rds" {
   tags = merge(local.tags, { Name = "${var.project}-${var.environment}-rds-sg" })
 }
 
-# ElastiCache: accepts traffic only from ECS (DriverService)
 resource "aws_security_group" "elasticache" {
   name        = "${var.project}-${var.environment}-elasticache-sg"
-  description = "Allow Redis only from ECS tasks"
+  description = "Allow Redis 6379 only from ECS tasks"
   vpc_id      = aws_vpc.main.id
 
   ingress {
@@ -242,8 +290,77 @@ resource "aws_security_group" "elasticache" {
     to_port         = 6379
     protocol        = "tcp"
     security_groups = [aws_security_group.ecs.id]
-    description     = "Redis from ECS"
+    description     = "Redis TLS from ECS"
   }
 
   tags = merge(local.tags, { Name = "${var.project}-${var.environment}-elasticache-sg" })
+}
+
+resource "aws_security_group" "mq" {
+  name        = "${var.project}-${var.environment}-mq-sg"
+  description = "Allow Amazon MQ RabbitMQ AMQPS (5671) only from ECS tasks"
+  vpc_id      = aws_vpc.main.id
+
+  ingress {
+    from_port       = 5671
+    to_port         = 5671
+    protocol        = "tcp"
+    security_groups = [aws_security_group.ecs.id]
+    description     = "AMQPS from ECS tasks"
+  }
+
+  tags = merge(local.tags, { Name = "${var.project}-${var.environment}-mq-sg" })
+}
+
+# ─── VPC Flow Logs (Module C + D) ─────────────────────────────────────────────
+
+resource "aws_cloudwatch_log_group" "flow_logs" {
+  count             = var.enable_flow_logs ? 1 : 0
+  name              = "/aws/vpc/${var.project}-${var.environment}-flow-logs"
+  retention_in_days = var.environment == "prod" ? 30 : 7
+  tags              = local.tags
+}
+
+resource "aws_iam_role" "flow_logs" {
+  count = var.enable_flow_logs ? 1 : 0
+  name  = "${var.project}-${var.environment}-vpc-flow-logs-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Action    = "sts:AssumeRole"
+      Effect    = "Allow"
+      Principal = { Service = "vpc-flow-logs.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "flow_logs" {
+  count = var.enable_flow_logs ? 1 : 0
+  name  = "${var.project}-${var.environment}-vpc-flow-logs-policy"
+  role  = aws_iam_role.flow_logs[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "logs:DescribeLogGroups",
+        "logs:DescribeLogStreams"
+      ]
+      Resource = "*"
+    }]
+  })
+}
+
+resource "aws_flow_log" "main" {
+  count           = var.enable_flow_logs ? 1 : 0
+  iam_role_arn    = aws_iam_role.flow_logs[0].arn
+  log_destination = aws_cloudwatch_log_group.flow_logs[0].arn
+  traffic_type    = "ALL"
+  vpc_id          = aws_vpc.main.id
+  tags            = merge(local.tags, { Name = "${var.project}-${var.environment}-flow-log" })
 }

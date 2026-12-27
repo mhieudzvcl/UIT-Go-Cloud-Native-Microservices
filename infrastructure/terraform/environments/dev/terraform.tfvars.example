@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars and customize before running `terraform apply`
+aws_region    = "ap-southeast-1"
+alert_email   = "your-email@uit.edu.vn"
+desired_count = 1 # Set to 2 for live Chaos Engineering (Module B) zero-downtime demo
+enable_xray   = true
+enable_waf    = false
+enable_trip_read_replica = false

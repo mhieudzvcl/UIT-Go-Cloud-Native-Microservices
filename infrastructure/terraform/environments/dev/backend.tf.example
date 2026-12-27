@@ -1,0 +1,10 @@
+# Generated automatically by scripts/aws-bootstrap.ps1 (or rename to backend.tf)
+# terraform {
+#   backend "s3" {
+#     bucket         = "uitgo-tfstate-<AWS_ACCOUNT_ID>-ap-southeast-1"
+#     key            = "dev/terraform.tfstate"
+#     region         = "ap-southeast-1"
+#     encrypt        = true
+#     dynamodb_table = "uitgo-terraform-locks"
+#   }
+# }

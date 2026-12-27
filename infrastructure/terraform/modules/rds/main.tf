@@ -1,43 +1,54 @@
 /**
- * RDS Module — PostgreSQL for UserService, TripService, PaymentService
- * 
- * Module B Trade-off Analysis:
- *   Single-AZ: Lower cost (-50%), lower write latency (-5-10ms), RTO = 15-30 min
- *   Multi-AZ:  Higher cost (+100%), slightly higher write latency, RTO ≈ 0 min, 99.99% availability
- * 
- * Decision: Multi-AZ for prod (core business service), Single-AZ for dev (cost saving)
+ * RDS PostgreSQL Module — Database-per-Service (UserService, TripService, PaymentService)
+ *
+ * Module A: Optional Read Replica for read scaling
+ * Module B: Multi-AZ automatic failover (RTO ~60-120s, 99.99% SLA)
+ * Module C: KMS encryption at rest, isolated DB subnets, no public IP
+ * Module E: AWS Graviton (db.t4g.micro) for ~20% better price-performance
  */
+
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+  }
+}
 
 variable "identifier"          { type = string }
 variable "db_name"             { type = string }
 variable "username"            { type = string }
 variable "password"            { type = string; sensitive = true }
-variable "instance_class"      { type = string; default = "db.t3.micro" }
+variable "instance_class"      { type = string; default = "db.t4g.micro" }
 variable "subnet_ids"          { type = list(string) }
 variable "security_group_ids"  { type = list(string) }
 variable "environment"         { type = string }
 variable "project"             { type = string }
+variable "kms_key_arn"         { type = string; default = null }
 variable "multi_az"            { type = bool; default = false }
 variable "backup_retention"    { type = number; default = 7 }
 variable "enable_read_replica" { type = bool; default = false }
 
-# Subnet group for RDS (spans database subnets)
-resource "aws_db_subnet_group" "main" {
-  name       = "${var.project}-${var.identifier}-subnet-group"
-  subnet_ids = var.subnet_ids
-
+locals {
+  name_prefix = "${var.project}-${var.environment}-${var.identifier}"
   tags = {
-    Name        = "${var.project}-${var.identifier}-subnet-group"
-    Environment = var.environment
     Project     = var.project
+    Environment = var.environment
+    Service     = var.identifier
     ManagedBy   = "terraform"
   }
 }
 
-# Parameter group (PostgreSQL tuning)
+resource "aws_db_subnet_group" "main" {
+  name       = "${local.name_prefix}-subnet-group"
+  subnet_ids = var.subnet_ids
+  tags       = merge(local.tags, { Name = "${local.name_prefix}-subnet-group" })
+}
+
 resource "aws_db_parameter_group" "main" {
   family = "postgres15"
-  name   = "${var.project}-${var.identifier}-params"
+  name   = "${local.name_prefix}-params"
 
   parameter {
     name  = "log_connections"
@@ -50,85 +61,16 @@ resource "aws_db_parameter_group" "main" {
   }
 
   parameter {
-    name  = "shared_preload_libraries"
-    value = "pg_stat_statements"
+    name         = "shared_preload_libraries"
+    value        = "pg_stat_statements"
+    apply_method = "pending-reboot"
   }
+
+  tags = local.tags
 }
 
-# Primary RDS Instance
-resource "aws_db_instance" "main" {
-  identifier        = "${var.project}-${var.identifier}"
-  engine            = "postgres"
-  engine_version    = "15.4"
-  instance_class    = var.instance_class
-  db_name           = var.db_name
-  username          = var.username
-  password          = var.password
-
-  # Storage
-  allocated_storage     = 20
-  max_allocated_storage = 100 # Auto-scaling storage
-  storage_type          = "gp3"
-  storage_encrypted     = true # Module C: encryption at rest
-
-  # Network
-  db_subnet_group_name   = aws_db_subnet_group.main.name
-  vpc_security_group_ids = var.security_group_ids
-  publicly_accessible    = false # Zero Trust: never expose DB publicly
-
-  # High Availability (Module B)
-  multi_az = var.multi_az
-
-  # Backup & Recovery (DR)
-  backup_retention_period = var.backup_retention
-  backup_window           = "03:00-04:00"
-  maintenance_window      = "Mon:04:00-Mon:05:00"
-  skip_final_snapshot     = var.environment == "dev"
-  final_snapshot_identifier = var.environment != "dev" ? "${var.project}-${var.identifier}-final-snapshot" : null
-  delete_automated_backups  = var.environment == "dev"
-  deletion_protection       = var.environment == "prod"
-
-  # Monitoring (Module D)
-  monitoring_interval = 60 # Enhanced monitoring every 60s
-  monitoring_role_arn = aws_iam_role.rds_monitoring.arn
-  enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
-
-  parameter_group_name = aws_db_parameter_group.main.name
-
-  tags = {
-    Name        = "${var.project}-${var.identifier}-db"
-    Environment = var.environment
-    Project     = var.project
-    ManagedBy   = "terraform"
-    Service     = var.identifier
-  }
-}
-
-# Read Replica (Module A: Scale reads, offload analytics queries)
-resource "aws_db_instance" "read_replica" {
-  count = var.enable_read_replica ? 1 : 0
-
-  identifier          = "${var.project}-${var.identifier}-replica"
-  replicate_source_db = aws_db_instance.main.identifier
-  instance_class      = var.instance_class
-  publicly_accessible = false
-  skip_final_snapshot = true
-
-  monitoring_interval = 60
-  monitoring_role_arn = aws_iam_role.rds_monitoring.arn
-
-  tags = {
-    Name        = "${var.project}-${var.identifier}-replica"
-    Environment = var.environment
-    Project     = var.project
-    ManagedBy   = "terraform"
-    Role        = "read-replica"
-  }
-}
-
-# IAM role for RDS Enhanced Monitoring
 resource "aws_iam_role" "rds_monitoring" {
-  name = "${var.project}-${var.identifier}-rds-monitoring"
+  name = "${local.name_prefix}-rds-monitoring"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -138,6 +80,8 @@ resource "aws_iam_role" "rds_monitoring" {
       Principal = { Service = "monitoring.rds.amazonaws.com" }
     }]
   })
+
+  tags = local.tags
 }
 
 resource "aws_iam_role_policy_attachment" "rds_monitoring" {
@@ -145,6 +89,66 @@ resource "aws_iam_role_policy_attachment" "rds_monitoring" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"
 }
 
+resource "aws_db_instance" "main" {
+  identifier     = local.name_prefix
+  engine         = "postgres"
+  engine_version = "15"
+  instance_class = var.instance_class
+  db_name        = var.db_name
+  username       = var.username
+  password       = var.password
+
+  allocated_storage     = 20
+  max_allocated_storage = 100
+  storage_type          = "gp3"
+  storage_encrypted     = true
+  kms_key_id            = var.kms_key_arn
+
+  db_subnet_group_name   = aws_db_subnet_group.main.name
+  vpc_security_group_ids = var.security_group_ids
+  publicly_accessible    = false
+
+  multi_az = var.multi_az
+
+  backup_retention_period   = var.backup_retention
+  backup_window             = "03:00-04:00"
+  maintenance_window        = "Mon:04:00-Mon:05:00"
+  skip_final_snapshot       = var.environment != "prod"
+  final_snapshot_identifier = var.environment == "prod" ? "${local.name_prefix}-final-snapshot" : null
+  delete_automated_backups  = var.environment != "prod"
+  deletion_protection       = var.environment == "prod"
+
+  monitoring_interval             = 60
+  monitoring_role_arn             = aws_iam_role.rds_monitoring.arn
+  enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
+  parameter_group_name            = aws_db_parameter_group.main.name
+
+  tags = merge(local.tags, { Name = "${local.name_prefix}-db" })
+}
+
+resource "aws_db_instance" "read_replica" {
+  count = var.enable_read_replica ? 1 : 0
+
+  identifier          = "${local.name_prefix}-replica"
+  replicate_source_db = aws_db_instance.main.identifier
+  instance_class      = var.instance_class
+  publicly_accessible = false
+  skip_final_snapshot = true
+  storage_encrypted   = true
+  kms_key_id          = var.kms_key_arn
+
+  monitoring_interval = 60
+  monitoring_role_arn = aws_iam_role.rds_monitoring.arn
+
+  tags = merge(local.tags, { Name = "${local.name_prefix}-replica", Role = "read-replica" })
+}
+
+output "address"          { value = aws_db_instance.main.address }
+output "port"             { value = aws_db_instance.main.port }
 output "endpoint"         { value = aws_db_instance.main.endpoint }
 output "instance_id"      { value = aws_db_instance.main.id }
 output "replica_endpoint" { value = var.enable_read_replica ? aws_db_instance.read_replica[0].endpoint : null }
+output "connection_url" {
+  sensitive = true
+  value     = "postgresql://${var.username}:${var.password}@${aws_db_instance.main.address}:${aws_db_instance.main.port}/${var.db_name}?sslmode=require&sslaccept=accept_invalid_certs"
+}
