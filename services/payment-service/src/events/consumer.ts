@@ -1,22 +1,27 @@
-import amqplib, { Channel, Connection } from 'amqplib';
+import amqplib from 'amqplib';
 import { v4 as uuidv4 } from 'uuid';
 import { PaymentService } from '../services/payment.service';
 
 const EXCHANGE = 'uitgo.events';
 const RABBITMQ_URL = process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672/';
 
-let connection: Connection | null = null;
-let channel: Channel | null = null;
+type AmqpConnection = Awaited<ReturnType<typeof amqplib.connect>>;
+type AmqpChannel = Awaited<ReturnType<AmqpConnection['createChannel']>>;
 
-async function connectRabbitMQ(): Promise<Channel> {
-  for (let retries = 10; retries > 0; retries--) {
+let connection: AmqpConnection | null = null;
+let channel: AmqpChannel | null = null;
+
+async function connectRabbitMQ(): Promise<AmqpChannel> {
+  for (let retries = 15; retries > 0; retries--) {
     try {
       connection = await amqplib.connect(RABBITMQ_URL);
       channel = await connection.createChannel();
       await channel.assertExchange(EXCHANGE, 'topic', { durable: true });
+      connection.on('error', (err) => console.error('[PaymentService EventBus] error:', err.message));
       console.log('[PaymentService EventBus] Connected ✓');
       return channel;
-    } catch {
+    } catch (err) {
+      console.warn(`[PaymentService EventBus] Retry (${retries} left): ${(err as Error).message}`);
       await new Promise((r) => setTimeout(r, 3000));
     }
   }
@@ -26,10 +31,9 @@ async function connectRabbitMQ(): Promise<Channel> {
 export async function setupPaymentConsumer(paymentService: PaymentService): Promise<void> {
   const ch = await connectRabbitMQ();
 
-  // Subscribe to trip.completed — trigger payment
   await ch.assertQueue('payment-service.trip.completed', { durable: true });
   await ch.bindQueue('payment-service.trip.completed', EXCHANGE, 'trip.completed');
-  ch.prefetch(1);
+  ch.prefetch(5);
 
   await ch.consume('payment-service.trip.completed', async (msg) => {
     if (!msg) return;
@@ -43,12 +47,11 @@ export async function setupPaymentConsumer(paymentService: PaymentService): Prom
       const payment = await paymentService.processPayment({
         tripId,
         passengerId,
-        driverId,
-        amount: finalFare,
+        driverId: driverId || 'unknown',
+        amount: Number(finalFare || 0),
         method: 'CASH',
       });
 
-      // Publish payment.success for NotificationService
       const successEvent = {
         id: uuidv4(),
         type: 'payment.success',
@@ -57,9 +60,10 @@ export async function setupPaymentConsumer(paymentService: PaymentService): Prom
           paymentId: payment.id,
           tripId,
           passengerId,
-          driverId,
+          driverId: payment.driverId,
           amount: payment.amount,
           driverShare: payment.driverShare,
+          platformFee: payment.platformFee,
           method: payment.method,
         },
       };
@@ -77,7 +81,10 @@ export async function setupPaymentConsumer(paymentService: PaymentService): Prom
     }
   });
 
-  console.log('[PaymentService] Consumer ready: trip.completed → payment.success ✓');
+  console.log('[PaymentService] Consumer ready: trip.completed -> payment.success ✓');
 }
 
-export { channel };
+export async function closePaymentConsumer(): Promise<void> {
+  await channel?.close().catch(() => {});
+  await connection?.close().catch(() => {});
+}

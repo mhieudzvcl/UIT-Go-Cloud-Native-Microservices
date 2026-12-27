@@ -2,8 +2,8 @@ import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
-const DRIVER_SHARE_RATIO = 0.80; // Driver gets 80%
-const PLATFORM_FEE_RATIO = 0.20; // Platform gets 20%
+const DRIVER_SHARE_RATIO = 0.8;
+const PLATFORM_FEE_RATIO = 0.2;
 
 export interface ProcessPaymentInput {
   tripId: string;
@@ -31,7 +31,7 @@ export class PaymentService {
     return {
       baseFare,
       distanceFare,
-      total,
+      total: Math.round(total),
       breakdown: {
         baseFare,
         distanceFare: Math.round(distanceFare),
@@ -43,20 +43,20 @@ export class PaymentService {
   }
 
   async processPayment(input: ProcessPaymentInput) {
-    // Check for duplicate payment
+    // Idempotency guard: prevent double charging on AMQP redelivery
     const existing = await prisma.payment.findUnique({ where: { tripId: input.tripId } });
     if (existing) {
-      return existing; // Idempotent: return existing payment
+      return existing;
     }
 
-    const driverShare = input.amount * DRIVER_SHARE_RATIO;
-    const platformFee = input.amount * PLATFORM_FEE_RATIO;
+    const driverShare = Math.round(input.amount * DRIVER_SHARE_RATIO);
+    const platformFee = Math.round(input.amount * PLATFORM_FEE_RATIO);
 
     const payment = await prisma.payment.create({
       data: {
         tripId: input.tripId,
         passengerId: input.passengerId,
-        driverId: input.driverId,
+        driverId: input.driverId || 'unknown',
         amount: input.amount,
         driverShare,
         platformFee,
@@ -66,18 +66,15 @@ export class PaymentService {
     });
 
     try {
-      // Simulate payment processing (integrate with actual payment gateway in production)
       await this.simulatePaymentGateway(payment.id, input.amount);
 
-      const completed = await prisma.payment.update({
+      return await prisma.payment.update({
         where: { id: payment.id },
         data: {
           status: 'SUCCESS',
           processedAt: new Date(),
         },
       });
-
-      return completed;
     } catch (err) {
       await prisma.payment.update({
         where: { id: payment.id },
@@ -98,16 +95,20 @@ export class PaymentService {
     return prisma.payment.findUnique({ where: { tripId } });
   }
 
-  async getPaymentHistory(passengerId: string, page = 1, limit = 10) {
+  async getPaymentHistory(userId: string, page = 1, limit = 10) {
     const skip = (page - 1) * limit;
+    const where = {
+      OR: [{ passengerId: userId }, { driverId: userId }],
+    };
+
     const [payments, total] = await prisma.$transaction([
       prisma.payment.findMany({
-        where: { passengerId },
+        where,
         orderBy: { createdAt: 'desc' },
         skip,
         take: limit,
       }),
-      prisma.payment.count({ where: { passengerId } }),
+      prisma.payment.count({ where }),
     ]);
 
     return {
@@ -116,16 +117,36 @@ export class PaymentService {
     };
   }
 
-  // Simulate payment gateway (replace with Stripe/VNPay/MoMo in production)
-  private async simulatePaymentGateway(paymentId: string, amount: number): Promise<void> {
-    // Simulate network latency
-    await new Promise((r) => setTimeout(r, 100));
+  async getDriverEarnings(driverId: string) {
+    const payments = await prisma.payment.findMany({
+      where: { driverId, status: 'SUCCESS' },
+      orderBy: { processedAt: 'desc' },
+    });
 
-    // 95% success rate simulation
-    if (Math.random() < 0.05) {
-      throw new Error('Payment gateway timeout');
+    const totalRevenue = payments.reduce((sum, p) => sum + p.amount, 0);
+    const totalDriverShare = payments.reduce((sum, p) => sum + p.driverShare, 0);
+    const totalPlatformFee = payments.reduce((sum, p) => sum + p.platformFee, 0);
+
+    return {
+      driverId,
+      completedTrips: payments.length,
+      totalGrossRevenue: Math.round(totalRevenue),
+      totalDriverEarnings: Math.round(totalDriverShare),
+      totalPlatformFee: Math.round(totalPlatformFee),
+      currency: 'VND',
+      recentPayments: payments.slice(0, 10),
+    };
+  }
+
+  private async simulatePaymentGateway(paymentId: string, amount: number): Promise<void> {
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Configurable chaos failure rate (0 by default so demos/tests are deterministic)
+    const failureRate = parseFloat(process.env.PAYMENT_FAILURE_RATE || '0');
+    if (failureRate > 0 && Math.random() < failureRate) {
+      throw new Error('Payment gateway timeout (simulated chaos failure)');
     }
 
-    console.log(`[PaymentGateway] Processed payment ${paymentId}: ${amount.toLocaleString('vi-VN')} đ`);
+    console.log(`[PaymentGateway] Processed payment ${paymentId}: ${amount.toLocaleString('vi-VN')} VND`);
   }
 }

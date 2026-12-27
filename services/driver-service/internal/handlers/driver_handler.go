@@ -19,9 +19,7 @@ func NewDriverHandler(svc *service.DriverService) *DriverHandler {
 	return &DriverHandler{svc: svc}
 }
 
-// UpdateLocation godoc
-// PUT /api/v1/drivers/:id/location
-// Updates a driver's GPS position
+// UpdateLocation PUT /api/v1/drivers/:id/location
 func (h *DriverHandler) UpdateLocation(c *gin.Context) {
 	driverID := c.Param("id")
 
@@ -43,9 +41,7 @@ func (h *DriverHandler) UpdateLocation(c *gin.Context) {
 	})
 }
 
-// UpdateStatus godoc
-// PUT /api/v1/drivers/:id/status
-// Sets driver online/offline
+// UpdateStatus PUT /api/v1/drivers/:id/status
 func (h *DriverHandler) UpdateStatus(c *gin.Context) {
 	driverID := c.Param("id")
 
@@ -67,9 +63,7 @@ func (h *DriverHandler) UpdateStatus(c *gin.Context) {
 	})
 }
 
-// GetDriver godoc
-// GET /api/v1/drivers/:id
-// Returns driver state from Redis
+// GetDriver GET /api/v1/drivers/:id
 func (h *DriverHandler) GetDriver(c *gin.Context) {
 	driverID := c.Param("id")
 
@@ -78,7 +72,6 @@ func (h *DriverHandler) GetDriver(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
 		return
 	}
-
 	if driver == nil {
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "error": "Driver not found"})
 		return
@@ -87,26 +80,34 @@ func (h *DriverHandler) GetDriver(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": driver})
 }
 
-// SearchDrivers godoc
-// GET /api/v1/drivers/search?lat=10.8231&lng=106.6297
-// Finds nearby ONLINE drivers using Redis Geospatial
-func (h *DriverHandler) SearchDrivers(c *gin.Context) {
-	latStr := c.Query("lat")
-	lngStr := c.Query("lng")
+// GetActiveOffer GET /api/v1/drivers/:id/offer
+func (h *DriverHandler) GetActiveOffer(c *gin.Context) {
+	driverID := c.Param("id")
+	offer, err := h.svc.GetActiveOffer(c.Request.Context(), driverID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": offer})
+}
 
-	lat, err := strconv.ParseFloat(latStr, 64)
+// SearchDrivers GET /api/v1/drivers/search?lat=10.8231&lng=106.6297&radius=5
+func (h *DriverHandler) SearchDrivers(c *gin.Context) {
+	lat, err := strconv.ParseFloat(c.Query("lat"), 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid lat parameter"})
 		return
 	}
 
-	lng, err := strconv.ParseFloat(lngStr, 64)
+	lng, err := strconv.ParseFloat(c.Query("lng"), 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "Invalid lng parameter"})
 		return
 	}
 
-	results, err := h.svc.SearchNearbyDrivers(c.Request.Context(), lat, lng)
+	radius, _ := strconv.ParseFloat(c.Query("radius"), 64)
+
+	results, err := h.svc.SearchNearbyDrivers(c.Request.Context(), lat, lng, radius)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "error": err.Error()})
 		return
@@ -121,8 +122,7 @@ func (h *DriverHandler) SearchDrivers(c *gin.Context) {
 	})
 }
 
-// AcceptTrip godoc
-// POST /api/v1/drivers/:id/trips/:tripId/accept
+// AcceptTrip POST /api/v1/drivers/:id/trips/:tripId/accept
 func (h *DriverHandler) AcceptTrip(c *gin.Context) {
 	driverID := c.Param("id")
 	tripID := c.Param("tripId")
@@ -132,11 +132,10 @@ func (h *DriverHandler) AcceptTrip(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Trip accepted"})
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Trip accepted", "data": gin.H{"tripId": tripID, "driverId": driverID}})
 }
 
-// RejectTrip godoc
-// POST /api/v1/drivers/:id/trips/:tripId/reject
+// RejectTrip POST /api/v1/drivers/:id/trips/:tripId/reject
 func (h *DriverHandler) RejectTrip(c *gin.Context) {
 	driverID := c.Param("id")
 	tripID := c.Param("tripId")
@@ -146,5 +145,5 @@ func (h *DriverHandler) RejectTrip(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Trip rejected"})
+	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Trip rejected; cascading to next driver"})
 }

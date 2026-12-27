@@ -5,19 +5,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
-	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/google/uuid"
+	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 const exchangeName = "uitgo.events"
 
-// EventBus provides publish/subscribe over RabbitMQ
+// EventBus provides thread-safe publish/subscribe over RabbitMQ (supports amqp:// and amqps://)
 type EventBus struct {
-	url        string
-	conn       *amqp.Connection
-	ch         *amqp.Channel
+	url   string
+	conn  *amqp.Connection
+	ch    *amqp.Channel
+	pubMu sync.Mutex
 }
 
 // NewEventBus creates a new RabbitMQ event bus
@@ -27,10 +29,10 @@ func NewEventBus(url string) *EventBus {
 
 // Connect establishes connection with retry logic
 func (eb *EventBus) Connect() error {
-	for retries := 10; retries > 0; retries-- {
+	for retries := 15; retries > 0; retries-- {
 		conn, err := amqp.Dial(eb.url)
 		if err != nil {
-			log.Printf("[EventBus] Connection failed, retries left: %d", retries)
+			log.Printf("[EventBus] Connection failed (%v), retries left: %d", err, retries)
 			time.Sleep(3 * time.Second)
 			continue
 		}
@@ -49,26 +51,24 @@ func (eb *EventBus) Connect() error {
 
 		eb.conn = conn
 		eb.ch = ch
-
-		conn.NotifyClose(make(chan *amqp.Error))
 		log.Println("[EventBus] Connected to RabbitMQ ✓")
 		return nil
 	}
 
-	return fmt.Errorf("[EventBus] failed to connect after 10 retries")
+	return fmt.Errorf("[EventBus] failed to connect after 15 retries")
 }
 
 // Close disconnects from RabbitMQ
 func (eb *EventBus) Close() {
 	if eb.ch != nil {
-		eb.ch.Close()
+		_ = eb.ch.Close()
 	}
 	if eb.conn != nil {
-		eb.conn.Close()
+		_ = eb.conn.Close()
 	}
 }
 
-// Publish sends an event to the exchange
+// Publish sends an event to the exchange (thread-safe across Gin goroutines)
 func (eb *EventBus) Publish(exchange, routingKey string, payload map[string]interface{}) error {
 	event := map[string]interface{}{
 		"id":        uuid.New().String(),
@@ -84,6 +84,9 @@ func (eb *EventBus) Publish(exchange, routingKey string, payload map[string]inte
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+
+	eb.pubMu.Lock()
+	defer eb.pubMu.Unlock()
 
 	return eb.ch.PublishWithContext(ctx, exchange, routingKey, false, false, amqp.Publishing{
 		ContentType:  "application/json",
@@ -103,7 +106,7 @@ func (eb *EventBus) Subscribe(queue, routingKey string, handler func(body []byte
 		return fmt.Errorf("bind queue: %w", err)
 	}
 
-	if err := eb.ch.Qos(1, 0, false); err != nil {
+	if err := eb.ch.Qos(5, 0, false); err != nil {
 		return fmt.Errorf("set qos: %w", err)
 	}
 
@@ -116,9 +119,9 @@ func (eb *EventBus) Subscribe(queue, routingKey string, handler func(body []byte
 		for msg := range msgs {
 			if err := handler(msg.Body); err != nil {
 				log.Printf("[EventBus] Handler error for %s: %v", routingKey, err)
-				msg.Nack(false, false)
+				_ = msg.Nack(false, false)
 			} else {
-				msg.Ack(false)
+				_ = msg.Ack(false)
 			}
 		}
 	}()

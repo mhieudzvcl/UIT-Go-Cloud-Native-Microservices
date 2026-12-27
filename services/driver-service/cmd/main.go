@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -22,15 +25,32 @@ import (
 func main() {
 	cfg := config.Load()
 
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     cfg.RedisAddr,
-		Password: cfg.RedisPassword,
-		DB:       cfg.RedisDB,
-	})
+	redisOpts := &redis.Options{
+		Addr:         cfg.RedisAddr,
+		Password:     cfg.RedisPassword,
+		DB:           cfg.RedisDB,
+		DialTimeout:  5 * time.Second,
+		ReadTimeout:  3 * time.Second,
+		WriteTimeout: 3 * time.Second,
+	}
+	if cfg.RedisTLS {
+		redisOpts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		log.Println("[DriverService] Redis TLS enabled (ElastiCache encryption in transit)")
+	}
+
+	redisClient := redis.NewClient(redisOpts)
 
 	ctx := context.Background()
-	if err := redisClient.Ping(ctx).Err(); err != nil {
-		log.Fatalf("[DriverService] Failed to connect to Redis: %v", err)
+	var pingErr error
+	for i := 0; i < 10; i++ {
+		if pingErr = redisClient.Ping(ctx).Err(); pingErr == nil {
+			break
+		}
+		log.Printf("[DriverService] Waiting for Redis (%d/10): %v", i+1, pingErr)
+		time.Sleep(2 * time.Second)
+	}
+	if pingErr != nil {
+		log.Fatalf("[DriverService] Failed to connect to Redis: %v", pingErr)
 	}
 	log.Println("[DriverService] Connected to Redis ✓")
 
@@ -47,15 +67,67 @@ func main() {
 		log.Fatalf("[DriverService] Failed to setup consumers: %v", err)
 	}
 
-	if cfg.Port != "8003" || os.Getenv("GIN_MODE") == "release" {
+	if os.Getenv("GIN_MODE") == "release" {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
 	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery())
+	router.Use(gin.Recovery())
 
-	// Health check
+	// CORS middleware for direct/ALB access
+	router.Use(func(c *gin.Context) {
+		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
+		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		c.Writer.Header().Set("Access-Control-Allow-Headers", "Origin, Content-Type, Authorization, X-Amzn-Trace-Id")
+		if c.Request.Method == http.MethodOptions {
+			c.AbortWithStatus(http.StatusNoContent)
+			return
+		}
+		c.Next()
+	})
+
+	// CloudWatch EMF Latency & Error SLI middleware
+	router.Use(func(c *gin.Context) {
+		start := time.Now()
+		c.Next()
+		if cfg.EnableCloudWatchEMF && c.Request.URL.Path != "/health" {
+			latencyMs := float64(time.Since(start).Microseconds()) / 1000.0
+			errCount := 0
+			if c.Writer.Status() >= 500 {
+				errCount = 1
+			}
+			emf := map[string]interface{}{
+				"_aws": map[string]interface{}{
+					"Timestamp": time.Now().UnixMilli(),
+					"CloudWatchMetrics": []map[string]interface{}{{
+						"Namespace":  "UIT-Go/DriverService",
+						"Dimensions": [][]string{{"Service", "Method"}},
+						"Metrics": []map[string]string{
+							{"Name": "Latency", "Unit": "Milliseconds"},
+							{"Name": "5xxError", "Unit": "Count"},
+						},
+					}},
+				},
+				"Service":    "driver-service",
+				"Method":     c.Request.Method,
+				"Path":       c.Request.URL.Path,
+				"StatusCode": c.Writer.Status(),
+				"Latency":    latencyMs,
+				"5xxError":   errCount,
+				"TraceId":    c.GetHeader("X-Amzn-Trace-Id"),
+			}
+			if b, err := json.Marshal(emf); err == nil {
+				fmt.Println(string(b))
+			}
+		}
+	})
+
+	// Health check (checks Redis readiness too)
 	router.GET("/health", func(c *gin.Context) {
+		if err := redisClient.Ping(c.Request.Context()).Err(); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unhealthy", "service": "driver-service", "error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"status":    "healthy",
 			"service":   "driver-service",
@@ -63,7 +135,6 @@ func main() {
 		})
 	})
 
-	// API routes
 	h := handlers.NewDriverHandler(svc)
 	v1 := router.Group("/api/v1")
 	{
@@ -71,6 +142,7 @@ func main() {
 		{
 			drivers.GET("/search", h.SearchDrivers)
 			drivers.GET("/:id", h.GetDriver)
+			drivers.GET("/:id/offer", h.GetActiveOffer)
 			drivers.PUT("/:id/location", h.UpdateLocation)
 			drivers.PUT("/:id/status", h.UpdateStatus)
 			drivers.POST("/:id/trips/:tripId/accept", h.AcceptTrip)
@@ -104,6 +176,5 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("[DriverService] Forced shutdown: %v", err)
 	}
-
 	log.Println("[DriverService] Stopped ✓")
 }

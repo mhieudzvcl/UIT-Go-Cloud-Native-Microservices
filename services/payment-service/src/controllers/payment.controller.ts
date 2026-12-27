@@ -5,11 +5,16 @@ const paymentService = new PaymentService();
 
 export const calculateFare = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const distanceKm = parseFloat(req.query.distanceKm as string || '1');
-    const fare = await paymentService.calculateFare(distanceKm);
-
-    res.status(200).json({ success: true, data: fare });
-  } catch (err) { next(err); }
+    const distanceKm = parseFloat((req.query.distanceKm as string) || '0');
+    if (isNaN(distanceKm) || distanceKm < 0) {
+      res.status(400).json({ success: false, error: 'Valid distanceKm is required' });
+      return;
+    }
+    const result = await paymentService.calculateFare(distanceKm);
+    res.status(200).json({ success: true, data: result });
+  } catch (err) {
+    next(err);
+  }
 };
 
 export const getPayment = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -20,7 +25,9 @@ export const getPayment = async (req: Request, res: Response, next: NextFunction
       return;
     }
     res.status(200).json({ success: true, data: payment });
-  } catch (err) { next(err); }
+  } catch (err) {
+    next(err);
+  }
 };
 
 export const getPaymentByTrip = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -31,14 +38,28 @@ export const getPaymentByTrip = async (req: Request, res: Response, next: NextFu
       return;
     }
     res.status(200).json({ success: true, data: payment });
-  } catch (err) { next(err); }
+  } catch (err) {
+    next(err);
+  }
 };
 
 export const getPaymentHistory = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const page = parseInt(req.query.page as string || '1');
-    const limit = parseInt(req.query.limit as string || '10');
+    const page = parseInt((req.query.page as string) || '1', 10);
+    const limit = parseInt((req.query.limit as string) || '10', 10);
     const result = await paymentService.getPaymentHistory(req.user!.userId, page, limit);
     res.status(200).json({ success: true, data: result });
-  } catch (err) { next(err); }
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getDriverEarnings = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const driverId = req.params.driverId || req.user!.userId;
+    const earnings = await paymentService.getDriverEarnings(driverId);
+    res.status(200).json({ success: true, data: earnings });
+  } catch (err) {
+    next(err);
+  }
 };

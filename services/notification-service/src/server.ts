@@ -10,8 +10,8 @@ const PORT = parseInt(process.env.PORT || '8004', 10);
 
 async function bootstrap() {
   try {
-    // Express for REST + health check
     const app = express();
+    app.set('trust proxy', 1);
     app.use(helmet());
     app.use(cors());
     app.use(express.json());
@@ -25,6 +25,17 @@ async function bootstrap() {
       });
     });
 
+    const server = http.createServer(app);
+    const wsServer = new WebSocketServer(server);
+
+    app.get('/api/v1/notifications/connections', (_req, res) => {
+      res.json({
+        success: true,
+        data: { connectedUsers: wsServer.getConnectedUsers().length },
+      });
+    });
+
+    // Legacy path kept for backwards compatibility
     app.get('/api/v1/connections', (_req, res) => {
       res.json({
         success: true,
@@ -32,13 +43,6 @@ async function bootstrap() {
       });
     });
 
-    // HTTP server (shared by Express + WebSocket)
-    const server = http.createServer(app);
-
-    // WebSocket server on /ws path
-    const wsServer = new WebSocketServer(server);
-
-    // RabbitMQ subscriber
     const subscriber = new EventSubscriber(wsServer);
     await subscriber.connect();
 
@@ -58,7 +62,6 @@ async function bootstrap() {
 
     process.on('SIGTERM', () => shutdown('SIGTERM'));
     process.on('SIGINT', () => shutdown('SIGINT'));
-
   } catch (error) {
     logger.error('[NotificationService] Failed to start:', error);
     process.exit(1);
