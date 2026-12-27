@@ -1,0 +1,52 @@
+# Documents & Local Reference PDFs
+*.pdf
+
+# Environment Variables & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+secrets.json
+secrets.yaml
+.aws/
+
+# Terraform State, Local Variables & Generated Backends
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
+infrastructure/terraform/environments/*/backend.tf
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+
+# Node.js / TypeScript
+node_modules/
+dist/
+coverage/
+npm-debug.log*
+yarn-error.log*
+
+# Go
+*.exe
+*.test
+*.out
+coverage.out
+
+# Load test outputs
+load-testing/results/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
