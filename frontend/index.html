@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UIT-Go — Cloud-Native Ride-Hailing Live Demo</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --panel: #111a2e;
+      --border: #233154;
+      --text: #e6edf7;
+      --muted: #93a4c3;
+      --primary: #3b82f6;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #8b5cf6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { background: var(--bg); color: var(--text); min-height: 100vh; }
+    header {
+      background: linear-gradient(90deg, #0f1b33, #17254a);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+    .badge { padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #1d4ed8; color: #dbeafe; }
+    .status-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .pill {
+      padding: 4px 10px; border-radius: 999px; font-size: 12px;
+      background: #17233d; border: 1px solid var(--border); color: var(--muted);
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; }
+    .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.warn { background: var(--amber); }
+    .dot.err { background: var(--red); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 360px 1fr 360px;
+      gap: 14px;
+      padding: 14px;
+      max-width: 1700px;
+      margin: 0 auto;
+    }
+    @media (max-width: 1200px) { .grid { grid-template-columns: 1fr; } }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .card h2 {
+      font-size: 15px; font-weight: 700;
+      display: flex; align-items: center; justify-content: space-between;
+      border-bottom: 1px solid var(--border); padding-bottom: 8px;
+    }
+    label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 3px; }
+    input, select {
+      width: 100%; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: #0a1020; color: var(--text); font-size: 13px;
+    }
+    .row { display: flex; gap: 8px; }
+    .row > * { flex: 1; }
+    button {
+      padding: 9px 12px; border: none; border-radius: 8px; cursor: pointer;
+      font-weight: 600; font-size: 13px; color: #fff; transition: opacity .15s;
+    }
+    button:hover { opacity: .9; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); }
+    .btn-green { background: var(--green); }
+    .btn-amber { background: var(--amber); color: #111; }
+    .btn-red { background: var(--red); }
+    .btn-purple { background: var(--purple); }
+    .btn-ghost { background: #1c2947; color: #cbd5e1; }
+
+    #map { height: 470px; border-radius: 10px; border: 1px solid var(--border); z-index: 1; }
+    .info-box {
+      background: #0b1326; border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px; font-size: 12.5px; line-height: 1.5;
+    }
+    .offer-box {
+      background: linear-gradient(135deg, #2d1f06, #1f1606);
+      border: 1px solid var(--amber); border-radius: 10px; padding: 12px;
+      display: none; flex-direction: column; gap: 8px;
+    }
+    .offer-box.active { display: flex; }
+    .logs {
+      height: 220px; overflow-y: auto; background: #060a14;
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px;
+    }
+    .log-entry { margin-bottom: 5px; border-left: 3px solid var(--primary); padding-left: 8px; }
+    .log-entry.ws { border-left-color: var(--green); }
+    .log-entry.err { border-left-color: var(--red); color: #fca5a5; }
+    .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .stat { background: #0b1326; border: 1px solid var(--border); border-radius: 8px; padding: 8px; text-align: center; }
+    .stat .val { font-size: 17px; font-weight: 700; color: #60a5fa; }
+    .stat .lbl { font-size: 11px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>🚗 UIT-Go Cloud-Native Platform</span>
+      <span class="badge">SE360 Live Demo</span>
+    </div>
+    <div class="status-bar">
+      <div class="pill"><span class="dot" id="ws-p-dot"></span>Passenger WS</div>
+      <div class="pill"><span class="dot" id="ws-d-dot"></span>Driver WS</div>
+      <div class="pill">API Base: <strong id="api-base-label">same-origin</strong></div>
+      <button class="btn-ghost" onclick="runQuickDemoSetup()">⚡ 1-Click Demo Init</button>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- PASSENGER PANEL -->
+    <section class="card">
+      <h2>👤 Hành khách (Passenger) <span class="badge" id="p-status">Chưa đăng nhập</span></h2>
+      <div class="row">
+        <div>
+          <label>Email</label>
+          <input id="p-email" value="passenger.demo@uit.edu.vn" />
+        </div>
+        <div>
+          <label>Mật khẩu</label>
+          <input id="p-pass" type="password" value="Pass123!" />
+        </div>
+      </div>
+      <div class="row">
+        <button class="btn-primary" onclick="registerPassenger()">Đăng ký</button>
+        <button class="btn-ghost" onclick="loginPassenger()">Đăng nhập</button>
+      </div>
+
+      <div>
+        <label>Tuyến đường mẫu (TP.HCM)</label>
+        <select id="route-preset" onchange="applyPreset()">
+          <option value="uit-benthanh">ĐH CNTT (UIT) → Chợ Bến Thành (Q.1)</option>
+          <option value="uit-landmark">ĐH CNTT (UIT) → Landmark 81</option>
+          <option value="q1-tanbinh">Nhà Thờ Đức Bà → Sân bay Tân Sơn Nhất</option>
+        </select>
+      </div>
+
+      <div class="row">
+        <div><label>Pickup Lat</label><input id="pickup-lat" value="10.8700" /></div>
+        <div><label>Pickup Lng</label><input id="pickup-lng" value="106.8030" /></div>
+      </div>
+      <div class="row">
+        <div><label>Dropoff Lat</label><input id="dropoff-lat" value="10.7725" /></div>
+        <div><label>Dropoff Lng</label><input id="dropoff-lng" value="106.6980" /></div>
+      </div>
+
+      <div class="row">
+        <button class="btn-ghost" onclick="estimateFare()">💰 Xem giá cước</button>
+        <button class="btn-green" onclick="bookTrip()">🚕 Đặt xe ngay</button>
+      </div>
+
+      <div class="info-box" id="trip-card">
+        <strong>Chuyến đi hiện tại:</strong> Chưa có chuyến đi.
+      </div>
+
+      <div class="row">
+        <button class="btn-red" onclick="cancelTrip()">❌ Hủy chuyến</button>
+        <button class="btn-purple" onclick="refreshTrip()">🔄 Cập nhật</button>
+      </div>
+
+      <div class="row">
+        <select id="rate-score">
+          <option value="5">⭐⭐⭐⭐⭐ (5 sao)</option>
+          <option value="4">⭐⭐⭐⭐ (4 sao)</option>
+          <option value="3">⭐⭐⭐ (3 sao)</option>
+          <option value="2">⭐⭐ (2 sao)</option>
+          <option value="1">⭐ (1 sao)</option>
+        </select>
+        <input id="rate-comment" value="Tài xế lái xe an toàn, thân thiện!" />
+      </div>
+      <button class="btn-amber" onclick="rateTrip()">⭐ Gửi đánh giá tài xế</button>
+    </section>
+
+    <!-- CENTER: LIVE MAP + REAL-TIME EVENT STREAM -->
+    <section class="card">
+      <h2>🗺️ Bản đồ Theo dõi Thời gian thực & Event Bus Stream <span class="badge" id="trip-badge">IDLE</span></h2>
+      <div id="map"></div>
+      <div class="info-box">
+        <strong>Kiến trúc chạy thực tế:</strong> API Gateway / AWS ALB → UserService (Node/PG) • TripService (Node/PG) • DriverService (Go/Redis Geo) • NotificationService (WebSocket) • PaymentService (Node/PG) • RabbitMQ / Amazon MQ
+      </div>
+      <div class="logs" id="event-logs"></div>
+    </section>
+
+    <!-- DRIVER PANEL -->
+    <section class="card">
+      <h2>🚖 Tài xế (Driver) <span class="badge" id="d-status">OFFLINE</span></h2>
+      <div class="row">
+        <div>
+          <label>Email Tài xế</label>
+          <input id="d-email" value="driver.demo@uit.edu.vn" />
+        </div>
+        <div>
+          <label>Biển số xe</label>
+          <input id="d-plate" value="59A-888.99" />
+        </div>
+      </div>
+      <div class="row">
+        <button class="btn-primary" onclick="registerDriver()">Đăng ký & Duyệt</button>
+        <button class="btn-ghost" onclick="loginDriver()">Đăng nhập</button>
+      </div>
+
+      <div class="row">
+        <button class="btn-green" onclick="setDriverStatus('ONLINE')">🟢 Bật ONLINE</button>
+        <button class="btn-ghost" onclick="setDriverStatus('OFFLINE')">⚫ Tắt OFFLINE</button>
+      </div>
+
+      <div class="row">
+        <div><label>Driver Lat</label><input id="driver-lat" value="10.8665" /></div>
+        <div><label>Driver Lng</label><input id="driver-lng" value="106.8005" /></div>
+      </div>
+      <div class="row">
+        <button class="btn-primary" onclick="pushDriverLocation()">📍 Cập nhật GPS</button>
+        <button class="btn-purple" onclick="simulateDrive()">▶️ Tự lái mô phỏng</button>
+      </div>
+
+      <!-- 15-SECOND OFFER BOX -->
+      <div class="offer-box" id="offer-box">
+        <div><strong>🔔 YÊU CẦU CHUYẾN ĐI MỚI!</strong> <span id="offer-countdown" style="color:#fbbf24;font-weight:700;">15s</span></div>
+        <div id="offer-details" style="font-size:12px;"></div>
+        <div class="row">
+          <button class="btn-green" onclick="acceptOffer()">✅ Chấp nhận</button>
+          <button class="btn-red" onclick="rejectOffer()">❌ Từ chối</button>
+        </div>
+      </div>
+
+      <div class="row">
+        <button class="btn-amber" onclick="driverArrive()">📍 Đã đến điểm đón</button>
+        <button class="btn-primary" onclick="startTrip()">🚀 Bắt đầu chạy</button>
+      </div>
+      <button class="btn-green" onclick="completeTrip()">🏁 Hoàn thành chuyến đi</button>
+
+      <div class="stat-grid">
+        <div class="stat">
+          <div class="val" id="d-trips-count">0</div>
+          <div class="lbl">Chuyến hoàn thành</div>
+        </div>
+        <div class="stat">
+          <div class="val" id="d-earnings">0 đ</div>
+          <div class="lbl">Doanh thu tài xế (80%)</div>
+        </div>
+      </div>
+      <button class="btn-ghost" onclick="fetchDriverEarnings()">📊 Tải doanh thu từ PaymentService</button>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
